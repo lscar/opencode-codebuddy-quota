@@ -1,8 +1,9 @@
 import { describe, expect, it } from "bun:test"
+import { Server } from "node:http"
 import { createLocalEmbedder, resetLocalEmbedderForTests } from "./embedding-local"
 import type { SiteAuth } from "./login"
 import { createTokenStore } from "./token-store"
-import { handleRequest, routeSite, upstreamUrl, type ProxyRequest, type ProxyResponse } from "./proxy"
+import { createProxy, handleRequest, HEALTH_BODY, routeSite, upstreamUrl, type ProxyRequest, type ProxyResponse } from "./proxy"
 
 const auth = (): SiteAuth => ({
   id: "cn:u1",
@@ -74,6 +75,40 @@ describe("handleRequest", () => {
     })
     return store
   }
+
+  it("serves GET /health with the exact contract body and no store/fetch/body access", async () => {
+    const untouched = {
+      get: () => { throw new Error("store.get must not be called for /health") },
+      ensureFresh: () => { throw new Error("store.ensureFresh must not be called for /health") },
+    } as unknown as ReturnType<typeof storeWith>
+    const fetchImpl = (() => { throw new Error("fetchImpl must not be called for /health") }) as unknown as typeof fetch
+    const readBody = () => { throw new Error("readBody must not be called for /health") }
+    const res = resDouble()
+    await handleRequest({ url: "/health", method: "GET" }, res, { store: untouched, fetchImpl, readBody })
+
+    expect(res.statusCode).toBe(200)
+    expect(res.headers["content-type"]).toBe("application/json")
+    // The literal is spelled out as well as imported: Task 3 parses this wire
+    // body, so drift in the exported constant must fail this test.
+    expect(HEALTH_BODY).toBe('{"status":"ok","service":"codebuddy-quota"}')
+    expect(res.chunks.join("")).toBe(HEALTH_BODY)
+    const body = JSON.parse(res.chunks.join(""))
+    expect(body.status).toBe("ok")
+    expect(body.service).toBe("codebuddy-quota")
+  })
+
+  it("matches /health exactly, never by prefix or with a query string", async () => {
+    const untouched = {
+      get: () => { throw new Error("store.get must not be called for lookalikes") },
+      ensureFresh: () => { throw new Error("store.ensureFresh must not be called for lookalikes") },
+    } as unknown as ReturnType<typeof storeWith>
+    for (const url of ["/healthz", "/health/", "/health?probe=1", "/HEALTH"]) {
+      const res = resDouble()
+      await handleRequest({ url, method: "GET" }, res, { store: untouched, readBody: async () => "" })
+      expect(res.statusCode).toBe(404)
+      expect(res.chunks.join("")).toBe("not found")
+    }
+  })
 
   it("injects headers, forces stream:true, and passes SSE through", async () => {
     let url = ""
@@ -870,5 +905,36 @@ describe("handleRequest", () => {
     expect(embedded).toBe(false)
     expect(res.statusCode).toBe(400)
     expect(JSON.parse(res.chunks.join("")).error.code).toBe("invalid_input")
+  })
+})
+
+describe("createProxy listen options", () => {
+  it("uses hardened defaults and lets injected options override them", async () => {
+    // Assert the exact object handed to server.listen without binding a real
+    // socket: connectivity is covered by proxy.socket.test.ts, and sharing a
+    // port is OS-dependent, so the options themselves are the stable seam.
+    const proto = Server.prototype as unknown as { listen: (...args: any[]) => any }
+    const original = proto.listen
+    const calls: unknown[][] = []
+    proto.listen = function (...args: any[]) {
+      calls.push(args)
+      const callback = args[args.length - 1]
+      if (typeof callback === "function") callback()
+      return this
+    }
+    try {
+      const port = 47831
+      const store = createTokenStore({
+        load: () => ({ accounts: { cn: [], intl: [] }, activeId: { cn: null, intl: null }, selected: "cn" }),
+        persist: () => {},
+      })
+      await createProxy({ store }).start(port)
+      expect(calls[0]?.[0]).toEqual({ port, host: "127.0.0.1", reuseAddr: true, exclusive: false })
+
+      await createProxy({ store, listenOptions: { reuseAddr: false, exclusive: true } }).start(port)
+      expect(calls[1]?.[0]).toEqual({ port, host: "127.0.0.1", reuseAddr: false, exclusive: true })
+    } finally {
+      proto.listen = original
+    }
   })
 })

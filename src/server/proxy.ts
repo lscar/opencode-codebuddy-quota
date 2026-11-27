@@ -7,6 +7,13 @@ import type { ModelsListResponse } from "./models-endpoint"
 import { collectSse, collectSseFromStream, toChatCompletion } from "./stream-collect"
 import type { TokenStore } from "./token-store"
 
+/**
+ * Exact wire body of `GET /health`. Cross-task contract: a later probe parses
+ * `status === "ok" && service === "codebuddy-quota"`, so both the keys and the
+ * spelling are part of the API. Export it instead of duplicating the literal.
+ */
+export const HEALTH_BODY = '{"status":"ok","service":"codebuddy-quota"}'
+
 export function routeSite(url: string): Site | null {
   if (url.startsWith("/cn/v2/")) return "cn"
   if (url.startsWith("/intl/v2/")) return "intl"
@@ -245,6 +252,16 @@ export async function handleRequest(
   res: ProxyResponse,
   deps: HandleRequestDeps,
 ): Promise<void> {
+  // Identify this listener before routing, auth, or the body read: the probe
+  // must be answered even with no account configured. Exact match only — a
+  // lookalike path must keep its existing 404 behaviour.
+  if ((req.method === "GET" || req.method === undefined) && req.url === "/health") {
+    res.setHeader("Content-Type", "application/json")
+    res.status(200)
+    res.end(HEALTH_BODY)
+    return
+  }
+
   const site = routeSite(req.url ?? "")
   if (!site) {
     res.status(404)
@@ -448,6 +465,18 @@ export interface ProxyServer {
   close(): Promise<void>
 }
 
+/**
+ * Bind options for the listener. `reuseAddr` + `exclusive: false` let a bind
+ * succeed on Windows when an orphaned socket still holds the fixed port; an
+ * injected object overrides these defaults field by field.
+ */
+export interface ListenOptions {
+  reuseAddr?: boolean
+  exclusive?: boolean
+}
+
+const DEFAULT_LISTEN_OPTIONS: Required<ListenOptions> = { reuseAddr: true, exclusive: false }
+
 export function createProxy(deps: {
   store: TokenStore
   fetchImpl?: typeof fetch
@@ -458,6 +487,7 @@ export function createProxy(deps: {
   createLocalEmbedder?: (modelId?: string) => LocalEmbedding
   embeddingTimeoutMs?: number
   embeddingMode?: "cloud" | "local"
+  listenOptions?: ListenOptions
 }): ProxyServer {
   const server = createServer((incoming: IncomingMessage, outgoing: ServerResponse) => {
     const headers: Record<string, string> = {}
@@ -523,7 +553,8 @@ export function createProxy(deps: {
     start: (port) =>
       new Promise<void>((resolve, reject) => {
         server.once("error", reject)
-        server.listen(port, "127.0.0.1", () => resolve())
+        const options = { ...DEFAULT_LISTEN_OPTIONS, ...deps.listenOptions }
+        server.listen({ port, host: "127.0.0.1", ...options }, () => resolve())
       }),
     close: () =>
       new Promise<void>((resolve, reject) => {
