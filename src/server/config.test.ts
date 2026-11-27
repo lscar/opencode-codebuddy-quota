@@ -72,6 +72,25 @@ describe("loadConfig", () => {
     }
   })
 
+  it("reads both embedding keys, keeping empty strings as meaningful overrides", () => {
+    const c = loadConfig({
+      readFile: () =>
+        JSON.stringify({ embedding_model: "", local_embedding_model: "Xenova/bge-m3" }),
+    })
+    expect(c.embedding_model).toBe("")
+    expect(c.local_embedding_model).toBe("Xenova/bge-m3")
+  })
+
+  it("falls back to the shipped embedding keys on bad values", () => {
+    for (const bad of [42, null, {}, [], true]) {
+      const c = loadConfig({
+        readFile: () => JSON.stringify({ embedding_model: bad, local_embedding_model: bad }),
+      })
+      expect(c.embedding_model).toBe(DEFAULT_CONFIG.embedding_model)
+      expect(c.local_embedding_model).toBe(DEFAULT_CONFIG.local_embedding_model)
+    }
+  })
+
   it("replaces excluded_models wholesale rather than concatenating", () => {
     const c = loadConfig({ readFile: () => JSON.stringify({ excluded_models: ["hy3"] }) })
     expect(c.excluded_models).toEqual(["hy3"])
@@ -174,6 +193,13 @@ describe("loadConfig", () => {
     }
   })
 
+  it("maps glm-5.4 through tencent-token-plan", () => {
+    expect(DEFAULT_CONFIG.models["glm-5.4"]).toEqual({
+      provider: "tencent-token-plan",
+      model: "glm-5.4",
+    })
+  })
+
   it("maps the remaining GPT ids to openai with exact ids", () => {
     // models.dev v3 carries all these ids under openai; use the official vendor.
     for (const id of [
@@ -196,6 +222,15 @@ describe("loadConfig", () => {
   it("keeps config.default.json in sync with the runtime constant", () => {
     const raw = readFileSync(join(import.meta.dir, "..", "..", "config.default.json"), "utf8")
     expect(JSON.parse(raw)).toEqual(DEFAULT_CONFIG)
+  })
+
+  it("ships bge-m3 as the cloud default and no local model by default", () => {
+    expect(DEFAULT_CONFIG.embedding_model).toBe("bge-m3")
+    expect(DEFAULT_CONFIG.local_embedding_model).toBe("")
+    const raw = readFileSync(join(import.meta.dir, "..", "..", "config.default.json"), "utf8")
+    const json = JSON.parse(raw)
+    expect(json.embedding_model).toBe(DEFAULT_CONFIG.embedding_model)
+    expect(json.local_embedding_model).toBe(DEFAULT_CONFIG.local_embedding_model)
   })
 
   it("keeps the fallback version equal to the provider's shipped pin", () => {

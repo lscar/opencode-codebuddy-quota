@@ -28,11 +28,14 @@
     "grok-4.7": { "provider": "xai", "model": "grok-4.7" },
     "gemini-3.8-flash": { "provider": "google", "model": "gemini-3.8-flash" },
     "glm-5.3": { "provider": "zhipuai", "model": "glm-5.3" },
+    "glm-5.4": { "provider": "tencent-token-plan", "model": "glm-5.4" },
     "glm-5.2": { "provider": "zhipuai", "model": "glm-5.2" },
     "kimi-k3.1-pro": { "provider": "moonshotai", "model": "kimi-k3.1-pro" },
     "kimi-k3": { "provider": "moonshotai", "model": "kimi-k3" },
     "kimi-k3.1-pro-highspeed": { "provider": "moonshotai", "model": "kimi-k3.1-pro-highspeed" }
   },
   "excluded_models": ["space-bunny", "hy3", "hy3-x", "auto", "max-model"],
-  "package_version": "2.0.90"
+  "package_version": "2.0.90",
+  "embedding_model": "bge-m3",
+  "local_embedding_model": ""
 }

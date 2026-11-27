@@ -6,3 +6,8 @@ dist/
 # plugin: user config + credential cache must never be committed
 codebuddy-quota.json
 codebuddy-quota-auth.json
+
+# superpowers sdd scratch
+.superpowers-sdd/
+# local notes, plans and experiments stay untracked
+docs/

@@ -3,11 +3,17 @@ import { Plugin } from "@opencode/plugin"
 import { CodebuddyQuota } from "./rpc"
 import type { Site } from "./src/shared"
 import { fetchCatalog } from "./src/server/catalog"
-import { loadConfig, opencodeConfigPath } from "./src/server/config"
+import { loadConfig, opencodeConfigPath, type QuotaConfig } from "./src/server/config"
 import { writeProvider } from "./src/server/config-writer"
+import { clearLocalEmbedderMemo, createLocalEmbedder, type LocalEmbedding } from "./src/server/embedding-local"
+import { resolveEmbeddingMode } from "./src/server/embedding-mode"
+import type { SiteAuth } from "./src/server/login"
 import { createDedupedLogger } from "./src/server/logger"
 import { buildModels } from "./src/server/model-info"
+import { warmLocalModel, type PrewarmDeps } from "./src/server/model-prewarm"
+import { createModelsCache, type ModelsListResponse } from "./src/server/models-endpoint"
 import { readModelsDevCatalog } from "./src/server/models-dev"
+import type { ModelsDevCatalog } from "./src/server/pricing"
 import { latestTaggedVersion } from "./src/server/package-version"
 import { createProxy } from "./src/server/proxy"
 import { createQuotaSource } from "./src/server/quota-source"
@@ -18,6 +24,84 @@ import { fetchUpstream } from "./src/server/upstream"
 
 const PROXY_PORT = 7688
 const UPSTREAM_TIMEOUT_MS = 15_000
+
+/** Offline inputs the /v2/models list is built from; injected so the seam is testable. */
+export interface ModelsSourceDeps {
+  loadConfig: () => QuotaConfig
+  readModelsDevCatalog: () => ModelsDevCatalog | null
+  getAuth: (site: Site) => SiteAuth | null
+  fetchCatalog: typeof fetchCatalog
+  buildModels: typeof buildModels
+  log: (message: string) => void
+}
+
+/**
+ * Build the per-site model source for GET /v2/models. Only offline inputs are
+ * resolved: a registry/version lookup would add latency and an npm dependency
+ * to a request that only needs the mapped model ids (provider writes still do
+ * the version lookup through `importDeps`).
+ */
+export function createModelsSource(deps: ModelsSourceDeps): (site: Site) => Promise<ModelsListResponse> {
+  const cache = createModelsCache(async (site) => {
+    const auth = deps.getAuth(site)
+    if (!auth) throw new Error(`no account for ${site}`)
+    const catalog = await deps.fetchCatalog({ site, auth })
+    return deps.buildModels({
+      catalog,
+      config: deps.loadConfig(),
+      modelsDev: deps.readModelsDevCatalog(),
+      log: deps.log,
+    })
+  })
+  return (site) => cache.get(site)
+}
+
+/** Injected seams so the startup decision can be tested without a real build. */
+export interface StartPrewarmDeps {
+  warmLocalModel: (deps: PrewarmDeps) => Promise<LocalEmbedding>
+  createLocalEmbedder: (modelId?: string) => LocalEmbedding
+  clearLocalEmbedderMemo: () => void
+  log: (message: string) => void
+}
+
+/**
+ * Decide the embedding mode from one loaded config and, in local mode, start a
+ * fire-and-forget model warmup. Pure apart from the injected warmup: it never
+ * blocks startup, never throws (rejections are logged and swallowed), and on
+ * cloud mode touches no local-model code at all. The returned mode is what the
+ * proxy must use so routing and warmup agree on the same config.
+ */
+export function startPrewarm(
+  config: QuotaConfig,
+  deps: StartPrewarmDeps,
+): ReturnType<typeof resolveEmbeddingMode> {
+  const mode = resolveEmbeddingMode(config)
+  if (mode === "local") {
+    void deps
+      .warmLocalModel({
+        model: config.local_embedding_model,
+        build: async () => {
+          // Use the SAME id the cache verifier checks, so the pipeline downloads
+          // into the directory that is about to be verified.
+          const embedder = deps.createLocalEmbedder(config.local_embedding_model)
+          // Trigger the real (memoised) pipeline before handing it back.
+          await embedder.embed(["ok"])
+          return embedder
+        },
+        // Delete-and-rebuild repair must re-download: drop the memoised pipeline
+        // so the next build above starts fresh. The cold build is untouched and
+        // still populates the memo shared with proxy requests.
+        onCacheRepair: deps.clearLocalEmbedderMemo,
+        log: deps.log,
+      })
+      .catch((error) =>
+        deps.log(
+          `[codebuddy-quota] local model prewarm failed: ${String((error as Error)?.message ?? error)}`,
+        ),
+      )
+  }
+  return mode
+}
 
 export default Plugin.define({
   id: "codebuddy-quota",
@@ -39,17 +123,6 @@ export default Plugin.define({
       },
     })
 
-    // Local reverse proxy: providers point here; the proxy injects the current
-    // site's JWT on each request. Port conflicts are logged and non-fatal to the
-    // rest of the panel.
-    const proxy = createProxy({ store, log })
-    try {
-      await proxy.start(PROXY_PORT)
-      log(`local proxy listening on 127.0.0.1:${PROXY_PORT}`)
-    } catch (error) {
-      log(`local proxy could not bind ${PROXY_PORT}: ${String((error as Error)?.message ?? error)}`)
-    }
-
     /**
      * Model import: for every site that has an account, fetch its cli-whitelist
      * catalog with that site's JWT and write a dedicated provider block. The
@@ -66,6 +139,41 @@ export default Plugin.define({
         modelsDev,
         packageVersion: latest ?? config.package_version,
       }
+    }
+
+    // GET /v2/models is generated locally from the same mapped catalog the
+    // provider import uses, so the advertised ids match what OpenCode can call.
+    const models = createModelsSource({
+      loadConfig,
+      readModelsDevCatalog,
+      getAuth: (site) => store.get(site),
+      fetchCatalog,
+      buildModels,
+      log,
+    })
+
+    // Local reverse proxy: providers point here; the proxy injects the current
+    // site's JWT on each request. Port conflicts are logged and non-fatal to the
+    // rest of the panel.
+    // One config read feeds both the warmup decision and proxy routing, so the
+    // two can never disagree. startPrewarm fires the warmup asynchronously and
+    // swallows its failures; it never blocks startup.
+    const config = loadConfig()
+    const embeddingMode = startPrewarm(config, {
+      warmLocalModel, createLocalEmbedder, clearLocalEmbedderMemo, log,
+    })
+
+    // The proxy's lazy fallback must target the configured id too, otherwise a
+    // request would build a different model from the one prewarm verified.
+    const proxy = createProxy({
+      store, log, models, embeddingMode,
+      localEmbeddingModel: config.local_embedding_model,
+    })
+    try {
+      await proxy.start(PROXY_PORT)
+      log(`local proxy listening on 127.0.0.1:${PROXY_PORT}`)
+    } catch (error) {
+      log(`local proxy could not bind ${PROXY_PORT}: ${String((error as Error)?.message ?? error)}`)
     }
 
     /** Import one site's models; reused after login so a new account lands in config. */

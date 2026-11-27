@@ -24,6 +24,10 @@ export interface QuotaConfig {
    * OpenCode would resolve unpredictably.
    */
   package_version: string
+  /** Cloud embedding model id; set to `""` to disable cloud embeddings. */
+  embedding_model: string
+  /** Local (transformers.js) embedding model id; `""` means no local model. */
+  local_embedding_model: string
 }
 
 /**
@@ -71,6 +75,9 @@ export const DEFAULT_CONFIG: QuotaConfig = {
     "grok-4.7": { provider: "xai", model: "grok-4.7" },
     "gemini-3.8-flash": { provider: "google", model: "gemini-3.8-flash" },
     "glm-5.3": { provider: "zhipuai", model: "glm-5.3" },
+    // models.dev's `zhipuai` provider has no glm-5.4 entry; only coding-plan
+    // resellers do. tencent-token-plan is the one carrying real per-token prices.
+    "glm-5.4": { provider: "tencent-token-plan", model: "glm-5.4" },
     "glm-5.2": { provider: "zhipuai", model: "glm-5.2" },
     // moonshotai is the official vendor; wafer.ai resells kimi at skewed prices.
     "kimi-k3.1-pro": { provider: "moonshotai", model: "kimi-k3.1-pro" },
@@ -81,6 +88,8 @@ export const DEFAULT_CONFIG: QuotaConfig = {
   // them explicitly rather than relying on the no-mapping skip.
   excluded_models: ["space-bunny", "hy3", "hy3-x", "auto", "max-model"],
   package_version: DEFAULT_PACKAGE_VERSION,
+  embedding_model: "bge-m3",
+  local_embedding_model: "",
 }
 
 export const CONFIG_FILE_NAME = "codebuddy-quota.json"
@@ -157,6 +166,14 @@ function stringList(value: unknown): string[] | undefined {
   return out
 }
 
+/**
+ * Unlike `stringList`, an empty string is a meaningful value here: it is how a
+ * user disables one embedding backend. Only the wrong type falls back.
+ */
+function optionalString(value: unknown): string | undefined {
+  return typeof value === "string" ? value : undefined
+}
+
 export interface LoadConfigDeps {
   configPath?: string
   readFile?: (path: string) => string
@@ -191,5 +208,8 @@ export function loadConfig(deps: LoadConfigDeps = {}): QuotaConfig {
     models: models ? { ...DEFAULT_CONFIG.models, ...models } : DEFAULT_CONFIG.models,
     excluded_models: excluded ?? DEFAULT_CONFIG.excluded_models,
     package_version: packageVersion ?? DEFAULT_CONFIG.package_version,
+    embedding_model: optionalString(parsed.embedding_model) ?? DEFAULT_CONFIG.embedding_model,
+    local_embedding_model:
+      optionalString(parsed.local_embedding_model) ?? DEFAULT_CONFIG.local_embedding_model,
   }
 }

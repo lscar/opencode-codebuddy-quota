@@ -1,4 +1,5 @@
 import { describe, expect, it } from "bun:test"
+import { createLocalEmbedder, resetLocalEmbedderForTests } from "./embedding-local"
 import type { SiteAuth } from "./login"
 import { createTokenStore } from "./token-store"
 import { handleRequest, routeSite, upstreamUrl, type ProxyRequest, type ProxyResponse } from "./proxy"
@@ -298,5 +299,576 @@ describe("handleRequest", () => {
     })
     expect(res.statusCode).toBe(400)
     expect(res.chunks.join("")).toContain('"code":400')
+  })
+
+  it("aggregates SSE into one JSON body when the client asks for stream:false", async () => {
+    const sse = [
+      'data: {"id":"c1","object":"chat.completion.chunk","created":1,"model":"m","choices":[{"index":0,"delta":{"role":"assistant","content":""},"finish_reason":""}],"usage":null}\n\n',
+      'data: {"id":"c1","object":"chat.completion.chunk","created":1,"model":"m","choices":[{"index":0,"delta":{"content":"hi"},"finish_reason":"stop"}],"usage":{"prompt_tokens":1,"completion_tokens":1,"total_tokens":2}}\n\n',
+      "data: [DONE]\n\n",
+    ].join("")
+    const fetchImpl = (async () =>
+      new Response(sse, { status: 200, headers: { "content-type": "text/event-stream" } })
+    ) as unknown as typeof fetch
+    const res = resDouble()
+    await handleRequest({ url: "/cn/v2/chat/completions", method: "POST" }, res, {
+      store: storeWith(), fetchImpl,
+      readBody: async () => JSON.stringify({ model: "m", messages: [], stream: false }),
+    })
+    expect(res.headers["content-type"]).toBe("application/json")
+    const body = JSON.parse(res.chunks.join(""))
+    expect(body.object).toBe("chat.completion")
+    expect(body.choices[0].message.content).toBe("hi")
+    expect(body.choices[0].finish_reason).toBe("stop")
+  })
+
+  it("still forces stream:true upstream even when the client asked for stream:false", async () => {
+    let sent = ""
+    const fetchImpl = (async (_u: string | URL | Request, init?: RequestInit) => {
+      sent = String(init?.body ?? "")
+      return new Response("data: [DONE]\n\n", { status: 200, headers: { "content-type": "text/event-stream" } })
+    }) as unknown as typeof fetch
+    await handleRequest({ url: "/cn/v2/chat/completions", method: "POST" }, resDouble(), {
+      store: storeWith(), fetchImpl,
+      readBody: async () => JSON.stringify({ model: "m", messages: [], stream: false }),
+    })
+    expect(JSON.parse(sent).stream).toBe(true)
+  })
+
+  it("forwards an embeddings request without injecting stream", async () => {
+    let body = ""
+    let headers: Record<string, string> = {}
+    const payload = '{"data":[{"embedding":[0.1,0.2],"index":0}],"model":"bge-m3"}'
+    const fetchImpl = (async (_u: string | URL | Request, init?: RequestInit) => {
+      body = String(init?.body ?? "")
+      headers = (init?.headers ?? {}) as Record<string, string>
+      return new Response(payload, { status: 200, headers: { "content-type": "application/json" } })
+    }) as unknown as typeof fetch
+    const res = resDouble()
+    await handleRequest({ url: "/cn/v2/embeddings", method: "POST" }, res, {
+      store: storeWith(), fetchImpl,
+      readBody: async () => JSON.stringify({ model: "bge-m3", input: "hello" }),
+    })
+    expect(JSON.parse(body)).toEqual({ model: "bge-m3", input: "hello" })
+    // `apiHeaders` emits `Accept` (capital A), so the lowercase key alone would
+    // let a regression that injects `text/event-stream` pass unnoticed.
+    expect(headers.Accept).toBeUndefined()
+    expect(headers["accept"]).toBeUndefined()
+    expect(res.statusCode).toBe(200)
+    expect(res.chunks.join("")).toBe(payload)
+  })
+
+  it("serves Xenova/bge-m3 locally and never reaches fetch", async () => {
+    let called = false
+    const fetchImpl = (async () => {
+      called = true
+      return new Response("{}", { status: 500 })
+    }) as unknown as typeof fetch
+    const res = resDouble()
+    await handleRequest({ url: "/cn/v2/embeddings", method: "POST" }, res, {
+      store: storeWith(), fetchImpl,
+      readBody: async () => JSON.stringify({ model: "Xenova/bge-m3", input: ["a", "b"] }),
+      local: {
+        dimension: 1024,
+        async embed(inputs: string[]) { return inputs.map(() => new Array(1024).fill(0.1)) },
+      },
+    })
+    expect(called).toBe(false)
+    expect(res.statusCode).toBe(200)
+    const body = JSON.parse(res.chunks.join(""))
+    expect(body.object).toBe("list")
+    expect(body.model).toBe("Xenova/bge-m3")
+    expect(body.data).toHaveLength(2)
+    expect(body.data[0].embedding).toHaveLength(1024)
+  })
+
+  it("passes a cloud bge-m3 body through with a one-shot readBody", async () => {
+    // readBody is a seam and need not be replayable, so it must be read exactly once.
+    let reads = 0
+    let body = ""
+    const payload = '{"data":[{"embedding":[0.1,0.2],"index":0}],"model":"bge-m3"}'
+    const fetchImpl = (async (_u: string | URL | Request, init?: RequestInit) => {
+      body = String(init?.body ?? "")
+      return new Response(payload, { status: 200, headers: { "content-type": "application/json" } })
+    }) as unknown as typeof fetch
+    const res = resDouble()
+    await handleRequest({ url: "/cn/v2/embeddings", method: "POST" }, res, {
+      store: storeWith(), fetchImpl,
+      readBody: async () => {
+        reads += 1
+        if (reads > 1) throw new Error("readBody called twice")
+        return JSON.stringify({ model: "bge-m3", input: "hello" })
+      },
+    })
+    expect(reads).toBe(1)
+    expect(JSON.parse(body)).toEqual({ model: "bge-m3", input: "hello" })
+    expect(res.chunks.join("")).toBe(payload)
+  })
+
+  it("routes by configured local mode with an arbitrary body model id", async () => {
+    // The configured mode, not the body model id, decides local-vs-cloud. The
+    // body model is only an identifier and must be echoed back on the wire.
+    let embeddedInputs: string[] | null = null
+    let called = false
+    const fetchImpl = (async () => {
+      called = true
+      return new Response("{}", { status: 500 })
+    }) as unknown as typeof fetch
+    const res = resDouble()
+    await handleRequest({ url: "/cn/v2/embeddings", method: "POST" }, res, {
+      store: storeWith(), fetchImpl,
+      readBody: async () => JSON.stringify({ model: "anything", input: ["a", "b"] }),
+      embeddingMode: "local",
+      local: {
+        dimension: 1024,
+        async embed(inputs: string[]) {
+          embeddedInputs = inputs
+          return inputs.map(() => new Array(1024).fill(0.1))
+        },
+      },
+    })
+    expect(called).toBe(false)
+    expect(embeddedInputs as string[] | null).toEqual(["a", "b"])
+    expect(res.statusCode).toBe(200)
+    const body = JSON.parse(res.chunks.join(""))
+    expect(body.object).toBe("list")
+    expect(body.model).toBe("anything")
+    expect(body.data).toHaveLength(2)
+    expect(body.data[0].embedding).toHaveLength(1024)
+  })
+
+  it("routes by configured cloud mode even with a Xenova/ body model", async () => {
+    // A local-prefixed body id must not short-circuit to the local embedder when
+    // configuration says cloud; the body is forwarded unchanged.
+    let embedded = false
+    let sent = ""
+    const payload = '{"data":[{"embedding":[0.1,0.2],"index":0}],"model":"Xenova/bge-m3"}'
+    const fetchImpl = (async (_u: string | URL | Request, init?: RequestInit) => {
+      sent = String(init?.body ?? "")
+      return new Response(payload, { status: 200, headers: { "content-type": "application/json" } })
+    }) as unknown as typeof fetch
+    const res = resDouble()
+    await handleRequest({ url: "/cn/v2/embeddings", method: "POST" }, res, {
+      store: storeWith(), fetchImpl,
+      readBody: async () => JSON.stringify({ model: "Xenova/bge-m3", input: "hello" }),
+      embeddingMode: "cloud",
+      local: {
+        dimension: 1024,
+        async embed() { embedded = true; return [new Array(1024).fill(0)] },
+      },
+    })
+    expect(embedded).toBe(false)
+    expect(JSON.parse(sent)).toEqual({ model: "Xenova/bge-m3", input: "hello" })
+    expect(res.statusCode).toBe(200)
+    expect(res.chunks.join("")).toBe(payload)
+  })
+
+  it("keeps the legacy prefix routing when no mode is injected", async () => {
+    // Callers that pass no embeddingMode keep the old contract: Xenova/* stays
+    // local, everything else goes upstream.
+    const localEmbedder = {
+      dimension: 1024,
+      async embed(inputs: string[]) { return inputs.map(() => new Array(1024).fill(0.1)) },
+    }
+    let fetched = false
+    let sent = ""
+    const fetchImpl = (async (_u: string | URL | Request, init?: RequestInit) => {
+      fetched = true
+      sent = String(init?.body ?? "")
+      return new Response('{"data":[]}', { status: 200, headers: { "content-type": "application/json" } })
+    }) as unknown as typeof fetch
+
+    const localRes = resDouble()
+    await handleRequest({ url: "/cn/v2/embeddings", method: "POST" }, localRes, {
+      store: storeWith(), fetchImpl,
+      readBody: async () => JSON.stringify({ model: "Xenova/bge-m3", input: "a" }),
+      local: localEmbedder,
+    })
+    expect(fetched).toBe(false)
+    expect(localRes.statusCode).toBe(200)
+    expect(JSON.parse(localRes.chunks.join("")).model).toBe("Xenova/bge-m3")
+
+    const cloudRes = resDouble()
+    await handleRequest({ url: "/cn/v2/embeddings", method: "POST" }, cloudRes, {
+      store: storeWith(), fetchImpl,
+      readBody: async () => JSON.stringify({ model: "bge-m3", input: "a" }),
+      local: localEmbedder,
+    })
+    expect(fetched).toBe(true)
+    expect(JSON.parse(sent)).toEqual({ model: "bge-m3", input: "a" })
+    expect(cloudRes.statusCode).toBe(200)
+  })
+
+  it("reuses the process-wide pipeline for local requests that inject no embedder", async () => {
+    // Production passes no `deps.local`, so every request calls `createLocalEmbedder()`.
+    // The memo is process-wide, so a seeded build must be reused, not rebuilt.
+    resetLocalEmbedderForTests()
+    try {
+      let builds = 0
+      await createLocalEmbedder(async () => {
+        builds += 1
+        return { dimension: 1024, embed: async (inputs) => inputs.map(() => new Array(1024).fill(0)) }
+      }).embed(["warm"])
+
+      let called = false
+      const fetchImpl = (async () => {
+        called = true
+        return new Response("{}", { status: 500 })
+      }) as unknown as typeof fetch
+      for (const input of ["a", "b"]) {
+        const res = resDouble()
+        await handleRequest({ url: "/cn/v2/embeddings", method: "POST" }, res, {
+          store: storeWith(), fetchImpl,
+          readBody: async () => JSON.stringify({ model: "Xenova/bge-m3", input }),
+        })
+        expect(res.statusCode).toBe(200)
+        expect(JSON.parse(res.chunks.join("")).data).toHaveLength(1)
+      }
+      expect(builds).toBe(1)
+      expect(called).toBe(false)
+    } finally {
+      // Leave no fake pipeline behind for the other cases.
+      resetLocalEmbedderForTests()
+    }
+  })
+
+  it("builds the lazy local fallback with the configured model id", async () => {
+    const seen: (string | undefined)[] = []
+    const local = { dimension: 1024, embed: async (inputs: string[]) => inputs.map(() => new Array(1024).fill(0)) }
+    const res = resDouble()
+    await handleRequest({ url: "/cn/v2/embeddings", method: "POST" }, res, {
+      store: storeWith(),
+      readBody: async () => JSON.stringify({ model: "anything", input: "a" }),
+      embeddingMode: "local",
+      localEmbeddingModel: "Xenova/other-model",
+      createLocalEmbedder: (modelId) => { seen.push(modelId); return local },
+    })
+    expect(seen).toEqual(["Xenova/other-model"])
+    expect(res.statusCode).toBe(200)
+  })
+
+  it("keeps the legacy lazy fallback on the default model id", async () => {
+    const seen: (string | undefined)[] = []
+    const local = { dimension: 1024, embed: async (inputs: string[]) => inputs.map(() => new Array(1024).fill(0)) }
+    const res = resDouble()
+    await handleRequest({ url: "/cn/v2/embeddings", method: "POST" }, res, {
+      store: storeWith(),
+      readBody: async () => JSON.stringify({ model: "Xenova/bge-m3", input: "a" }),
+      createLocalEmbedder: (modelId) => { seen.push(modelId); return local },
+    })
+    expect(seen).toEqual([undefined])
+    expect(res.statusCode).toBe(200)
+  })
+
+  it("serves a local embedding without an account and never reaches fetch", async () => {
+    // Local embeddings cost no quota, so a logged-out gateway must still answer.
+    let called = false
+    const fetchImpl = (async () => {
+      called = true
+      return new Response("{}", { status: 500 })
+    }) as unknown as typeof fetch
+    const res = resDouble()
+    const storeless = createTokenStore({
+      load: () => ({ accounts: { cn: [], intl: [] }, activeId: { cn: null, intl: null }, selected: "cn" }),
+      persist: () => {},
+    })
+    await handleRequest({ url: "/cn/v2/embeddings", method: "POST" }, res, {
+      store: storeless, fetchImpl,
+      readBody: async () => JSON.stringify({ model: "Xenova/bge-m3", input: "a" }),
+      local: { dimension: 1024, async embed(inputs: string[]) { return inputs.map(() => new Array(1024).fill(0)) } },
+    })
+    expect(called).toBe(false)
+    expect(res.statusCode).toBe(200)
+  })
+
+  it("forwards a token-array embeddings body for a cloud model instead of failing it", async () => {
+    // Token arrays are a legal OpenAI input shape; only the local embedder cannot
+    // take them. They must still reach the cloud, unchanged.
+    let sent = ""
+    const fetchImpl = (async (_u: string | URL | Request, init?: RequestInit) => {
+      sent = String(init?.body ?? "")
+      return new Response('{"data":[]}', { status: 200, headers: { "content-type": "application/json" } })
+    }) as unknown as typeof fetch
+    const res = resDouble()
+    await handleRequest({ url: "/cn/v2/embeddings", method: "POST" }, res, {
+      store: storeWith(), fetchImpl,
+      readBody: async () => JSON.stringify({ model: "bge-m3", input: [1, 2, 3] }),
+    })
+    expect(JSON.parse(sent)).toEqual({ model: "bge-m3", input: [1, 2, 3] })
+    expect(res.statusCode).toBe(200)
+  })
+
+  it("answers a logged-out cloud bge-m3 call with the same 503 the models route uses", async () => {
+    // The local branch answers without an account because it costs no quota; a
+    // cloud call does need one, and used to surface as an opaque empty 500.
+    let called = false
+    const fetchImpl = (async () => {
+      called = true
+      return new Response("{}", { status: 500 })
+    }) as unknown as typeof fetch
+    const storeless = createTokenStore({
+      load: () => ({ accounts: { cn: [], intl: [] }, activeId: { cn: null, intl: null }, selected: "cn" }),
+      persist: () => {},
+    })
+    const res = resDouble()
+    await handleRequest({ url: "/cn/v2/embeddings", method: "POST" }, res, {
+      store: storeless, fetchImpl,
+      readBody: async () => JSON.stringify({ model: "bge-m3", input: "hello" }),
+    })
+    expect(called).toBe(false)
+    expect(res.statusCode).toBe(503)
+    expect(JSON.parse(res.chunks.join("")).error.code).toBe("no_account")
+  })
+
+  it("serves GET /v2/models locally without touching upstream", async () => {
+    let called = false
+    const fetchImpl = (async () => {
+      called = true
+      return new Response("{}", { status: 500 })
+    }) as unknown as typeof fetch
+    const res = resDouble()
+    await handleRequest({ url: "/cn/v2/models", method: "GET" }, res, {
+      store: storeWith(), fetchImpl, readBody: async () => "",
+      models: async () => ({
+        object: "list",
+        data: [{ id: "hy4std", object: "model", created: 0, owned_by: "codebuddy-cn" }],
+      }),
+    })
+    expect(called).toBe(false)
+    expect(JSON.parse(res.chunks.join(""))).toEqual({
+      object: "list",
+      data: [{ id: "hy4std", object: "model", created: 0, owned_by: "codebuddy-cn" }],
+    })
+  })
+
+  it("returns an OpenAI-shaped 501 when no model source is wired", async () => {
+    const res = resDouble()
+    await handleRequest({ url: "/cn/v2/models", method: "GET" }, res, {
+      store: storeWith(), readBody: async () => "",
+    })
+    expect(res.statusCode).toBe(501)
+    expect(JSON.parse(res.chunks.join("")).error).toBeDefined()
+  })
+
+  it("returns an OpenAI-shaped 503 when the site has no account", async () => {
+    const store = createTokenStore({
+      load: () => ({
+        accounts: { cn: [], intl: [] }, activeId: { cn: null, intl: null }, selected: "cn",
+      }),
+      persist: () => {},
+    })
+    let called = false
+    const fetchImpl = (async () => {
+      called = true
+      return new Response("{}", { status: 200 })
+    }) as unknown as typeof fetch
+    const res = resDouble()
+    await handleRequest({ url: "/cn/v2/models", method: "GET" }, res, {
+      store, fetchImpl, readBody: async () => "",
+      models: async () => ({ object: "list", data: [] }),
+    })
+    expect(called).toBe(false)
+    expect(res.statusCode).toBe(503)
+    expect(JSON.parse(res.chunks.join(""))).toEqual({
+      error: { message: "no account for cn", type: "service_unavailable", code: "no_account" },
+    })
+  })
+
+  it("returns an OpenAI-shaped 502 when the model source fails", async () => {
+    const res = resDouble()
+    await handleRequest({ url: "/cn/v2/models", method: "GET" }, res, {
+      store: storeWith(), readBody: async () => "",
+      models: async () => { throw new Error("catalog HTTP 500") },
+    })
+    expect(res.statusCode).toBe(502)
+    expect(JSON.parse(res.chunks.join("")).error.type).toBe("bad_gateway")
+  })
+
+  it("returns an OpenAI-shaped 503 for a cloud embedding with no account", async () => {
+    // The local branch serves a logged-out gateway; the cloud `bge-m3` must say
+    // so in an envelope too instead of rejecting out of `handleRequest` (which
+    // `createProxy` would turn into an opaque empty 500).
+    let called = false
+    const fetchImpl = (async () => {
+      called = true
+      return new Response("{}", { status: 200 })
+    }) as unknown as typeof fetch
+    const storeless = createTokenStore({
+      load: () => ({ accounts: { cn: [], intl: [] }, activeId: { cn: null, intl: null }, selected: "cn" }),
+      persist: () => {},
+    })
+    const res = resDouble()
+    await handleRequest({ url: "/cn/v2/embeddings", method: "POST" }, res, {
+      store: storeless, fetchImpl,
+      readBody: async () => JSON.stringify({ model: "bge-m3", input: "hello" }),
+    })
+    expect(called).toBe(false)
+    expect(res.statusCode).toBe(503)
+    expect(JSON.parse(res.chunks.join(""))).toEqual({
+      error: { message: "no account for cn", type: "service_unavailable", code: "no_account" },
+    })
+  })
+
+  it("still aggregates when the chat URL carries a query string", async () => {
+    // The gate used `req.url.endsWith("/chat/completions")`, which a `?foo=1`
+    // defeats: the client would get raw SSE from a `stream:false` request.
+    const sse = [
+      'data: {"id":"c1","object":"chat.completion.chunk","created":1,"model":"m","choices":[{"index":0,"delta":{"content":"hi"},"finish_reason":"stop"}],"usage":null}\n\n',
+      "data: [DONE]\n\n",
+    ].join("")
+    const fetchImpl = (async () =>
+      new Response(sse, { status: 200, headers: { "content-type": "text/event-stream" } })
+    ) as unknown as typeof fetch
+    const res = resDouble()
+    await handleRequest({ url: "/cn/v2/chat/completions?foo=1", method: "POST" }, res, {
+      store: storeWith(), fetchImpl,
+      readBody: async () => JSON.stringify({ model: "m", messages: [], stream: false }),
+    })
+    expect(res.headers["content-type"]).toBe("application/json")
+    const body = JSON.parse(res.chunks.join(""))
+    expect(body.object).toBe("chat.completion")
+    expect(body.choices[0].message.content).toBe("hi")
+  })
+
+  it("injects Accept: text/event-stream on a chat request", async () => {
+    // The embeddings case asserts the header is absent; this proves the same
+    // assertion is meaningful by showing the chat branch does set it.
+    let headers: Record<string, string> = {}
+    const fetchImpl = (async (_u: string | URL | Request, init?: RequestInit) => {
+      headers = (init?.headers ?? {}) as Record<string, string>
+      return new Response("data: [DONE]\n\n", { status: 200, headers: { "content-type": "text/event-stream" } })
+    }) as unknown as typeof fetch
+    await handleRequest({ url: "/cn/v2/chat/completions", method: "POST" }, resDouble(), {
+      store: storeWith(), fetchImpl,
+      readBody: async () => JSON.stringify({ model: "m", messages: [] }),
+    })
+    expect(headers.Accept).toBe("text/event-stream")
+  })
+
+  it("does not treat a lookalike path as chat/completions", async () => {
+    // A prefix test would accept `chat/completionsXYZ` and inject the SSE Accept.
+    let headers: Record<string, string> = {}
+    const fetchImpl = (async (_u: string | URL | Request, init?: RequestInit) => {
+      headers = (init?.headers ?? {}) as Record<string, string>
+      return new Response("{}", { status: 200, headers: { "content-type": "application/json" } })
+    }) as unknown as typeof fetch
+    await handleRequest({ url: "/cn/v2/chat/completionsXYZ", method: "POST" }, resDouble(), {
+      store: storeWith(), fetchImpl,
+      readBody: async () => JSON.stringify({ model: "m", messages: [] }),
+    })
+    expect(headers.Accept).toBeUndefined()
+  })
+
+  it("stops aggregating and cancels the upstream body once the client aborts", async () => {
+    // A non-streaming client that disconnects must not still pay for the whole
+    // completion, so the aggregate reader has to honour `deps.signal`.
+    const controller = new AbortController()
+    let pulls = 0
+    let cancelled = false
+    const encoder = new TextEncoder()
+    const sseBody = new ReadableStream<Uint8Array>({
+      pull(c) {
+        pulls += 1
+        if (pulls === 1) {
+          c.enqueue(encoder.encode('data: {"id":"c1","choices":[{"index":0,"delta":{"content":"hi"}}]}\n\n'))
+          controller.abort() // the client walks away mid-stream
+          return
+        }
+        c.enqueue(encoder.encode('data: {"id":"c1","choices":[{"index":0,"delta":{"content":" more"}}]}\n\n'))
+        c.close()
+      },
+      cancel() { cancelled = true },
+    })
+    const fetchImpl = (async () =>
+      new Response(sseBody, { status: 200, headers: { "content-type": "text/event-stream" } })
+    ) as unknown as typeof fetch
+    const res = resDouble()
+    await handleRequest({ url: "/cn/v2/chat/completions", method: "POST" }, res, {
+      store: storeWith(), fetchImpl, signal: controller.signal,
+      readBody: async () => JSON.stringify({ model: "m", messages: [], stream: false }),
+    })
+    expect(cancelled).toBe(true)
+    expect(pulls).toBe(1)
+    // Nothing is written: the response was ended without a body.
+    expect(res.chunks.join("")).toBe("")
+    expect(res.headers["content-type"]).toBeUndefined()
+  })
+
+  it("rejects a local embedding batch over the input cap", async () => {
+    let embedded = false
+    const res = resDouble()
+    await handleRequest({ url: "/cn/v2/embeddings", method: "POST" }, res, {
+      store: storeWith(),
+      readBody: async () => JSON.stringify({ model: "Xenova/bge-m3", input: new Array(65).fill("a") }),
+      local: {
+        dimension: 1024,
+        async embed(inputs: string[]) { embedded = true; return inputs.map(() => new Array(1024).fill(0)) },
+      },
+    })
+    expect(embedded).toBe(false)
+    expect(res.statusCode).toBe(400)
+    expect(JSON.parse(res.chunks.join("")).error.code).toBe("invalid_input")
+  })
+
+  it("rejects a local embedding input over the character cap", async () => {
+    let embedded = false
+    const res = resDouble()
+    await handleRequest({ url: "/cn/v2/embeddings", method: "POST" }, res, {
+      store: storeWith(),
+      readBody: async () => JSON.stringify({ model: "Xenova/bge-m3", input: "a".repeat(20_001) }),
+      local: {
+        dimension: 1024,
+        async embed(inputs: string[]) { embedded = true; return inputs.map(() => new Array(1024).fill(0)) },
+      },
+    })
+    expect(embedded).toBe(false)
+    expect(res.statusCode).toBe(400)
+    expect(JSON.parse(res.chunks.join("")).error.code).toBe("invalid_input")
+  })
+
+  it("returns 502 embedding_failed when the local embed times out", async () => {
+    const res = resDouble()
+    await handleRequest({ url: "/cn/v2/embeddings", method: "POST" }, res, {
+      store: storeWith(),
+      readBody: async () => JSON.stringify({ model: "Xenova/bge-m3", input: "a" }),
+      embeddingTimeoutMs: 5,
+      // Never settles: models a pipeline stuck in compute on the event loop.
+      local: { dimension: 1024, embed: () => new Promise<number[][]>(() => {}) },
+    })
+    expect(res.statusCode).toBe(502)
+    expect(JSON.parse(res.chunks.join("")).error.code).toBe("embedding_failed")
+  })
+
+  it("returns 502 embedding_failed for a wrong-width local vector", async () => {
+    const res = resDouble()
+    await handleRequest({ url: "/cn/v2/embeddings", method: "POST" }, res, {
+      store: storeWith(),
+      readBody: async () => JSON.stringify({ model: "Xenova/bge-m3", input: "a" }),
+      // The double declares 1024 and returns 8; the response would otherwise
+      // advertise a dimension the caller's index cannot hold.
+      local: { dimension: 1024, async embed() { return [new Array(8).fill(0)] } },
+    })
+    expect(res.statusCode).toBe(502)
+    expect(JSON.parse(res.chunks.join("")).error).toEqual({
+      message: "failed to compute the embedding locally", type: "bad_gateway", code: "embedding_failed",
+    })
+  })
+
+  it("rejects a mixed string/token-array input instead of embedding garbage", async () => {
+    // `["a", ["b"]]` used to pass the array check and reach the extractor, where
+    // the inner array was read as vocabulary ids.
+    let embedded = false
+    const res = resDouble()
+    await handleRequest({ url: "/cn/v2/embeddings", method: "POST" }, res, {
+      store: storeWith(),
+      readBody: async () => JSON.stringify({ model: "Xenova/bge-m3", input: ["a", ["b"]] }),
+      local: {
+        dimension: 1024,
+        async embed(inputs: string[]) { embedded = true; return inputs.map(() => new Array(1024).fill(0)) },
+      },
+    })
+    expect(embedded).toBe(false)
+    expect(res.statusCode).toBe(400)
+    expect(JSON.parse(res.chunks.join("")).error.code).toBe("invalid_input")
   })
 })
