@@ -1,4 +1,4 @@
-import type { ProxyServer } from "./proxy"
+import { HEALTH_BODY, type ProxyServer } from "./proxy"
 
 /**
  * Process-wide owner of the single bound gateway. The state lives on globalThis
@@ -11,10 +11,20 @@ export interface GatewayOwnerState {
   refs: number
   closeTimer: ReturnType<typeof setTimeout> | null
   generation: number
+  probeTimer: ReturnType<typeof setInterval> | null
 }
 
 const OWNER_KEY = Symbol.for("codebuddy-quota.gateway.owner")
 const DEFAULT_GRACE_MS = 8000
+const DEFAULT_PROBE_MS = 5000
+const PROBE_TIMEOUT_MS = 2000
+
+/**
+ * The exact health payload proxy.ts serves. Parse the exported wire body once
+ * so the probe compares against the shared contract instead of a copy of the
+ * literal.
+ */
+const HEALTH_FIELDS = JSON.parse(HEALTH_BODY) as { status: string; service: string }
 
 type GlobalWithOwner = Record<PropertyKey, GatewayOwnerState | undefined>
 
@@ -30,6 +40,7 @@ function owner(): GatewayOwnerState {
     refs: 0,
     closeTimer: null,
     generation: 0,
+    probeTimer: null,
   }
   ;(globalThis as unknown as GlobalWithOwner)[OWNER_KEY] = created
   return created
@@ -41,6 +52,12 @@ export interface EnsureGatewayDeps {
   start: (s: ProxyServer, port: number) => Promise<void>
   log: (s: string) => void
   graceMs?: number
+  /** Injected health probe; defaults to an HTTP GET of `/health`. */
+  probe?: () => Promise<boolean>
+  /** Probe interval in milliseconds (default 5000). */
+  probeMs?: number
+  /** Injected fetch for the default probe, so tests never touch the network. */
+  fetchImpl?: typeof fetch
 }
 
 export interface ReleaseGatewayDeps {
@@ -48,13 +65,77 @@ export interface ReleaseGatewayDeps {
   graceMs?: number
 }
 
+/** A throwing injected logger must never break ownership bookkeeping. */
+function safeLog(log: (s: string) => void, message: string): void {
+  try {
+    log(message)
+  } catch {
+    // ignore
+  }
+}
+
+/** Node-style EADDRINUSE, matched by code or by the usual message text. */
+function isEaddrinuse(error: unknown): boolean {
+  if ((error as { code?: unknown } | null)?.code === "EADDRINUSE") return true
+  const text = String((error as { message?: unknown } | null)?.message ?? error ?? "")
+  return /EADDRINUSE|address already in use/i.test(text)
+}
+
+/** Default probe: a bare `GET /health` answering only with the exact health body. */
+function makeDefaultProbe(deps: EnsureGatewayDeps): () => Promise<boolean> {
+  const fetchImpl = deps.fetchImpl ?? fetch
+  return async () => {
+    try {
+      const response = await fetchImpl(`http://127.0.0.1:${deps.port}/health`, {
+        signal: AbortSignal.timeout(PROBE_TIMEOUT_MS),
+      })
+      if (response.status !== 200) return false
+      const body = (await response.json()) as { status?: string; service?: string } | null
+      return body?.status === HEALTH_FIELDS.status && body?.service === HEALTH_FIELDS.service
+    } catch {
+      return false
+    }
+  }
+}
+
+/**
+ * Lightweight backstop for a port held by another process or a Windows orphan
+ * socket. In-process reloads reuse the shared server and never reach here.
+ * The loop is owned by `state`, so a reset (or a newer probe) can cancel it.
+ */
+function startProbeLoop(state: GatewayOwnerState, deps: EnsureGatewayDeps): void {
+  if (state.probeTimer !== null) {
+    clearInterval(state.probeTimer)
+    state.probeTimer = null
+  }
+  const probe = deps.probe ?? makeDefaultProbe(deps)
+  const timer = setInterval(() => {
+    void (async () => {
+      let healthy = false
+      try {
+        healthy = await probe()
+      } catch (error) {
+        const reason = String((error as Error)?.message ?? error)
+        safeLog(deps.log, `gateway probe error: ${reason}`)
+        return
+      }
+      if (!healthy) return
+      clearInterval(timer)
+      if (state.probeTimer === timer) state.probeTimer = null
+      safeLog(deps.log, "gateway probe recovered the port; stopping probe")
+    })()
+  }, deps.probeMs ?? DEFAULT_PROBE_MS)
+  state.probeTimer = timer
+}
+
 /**
  * Acquire the shared gateway. A live server is returned as-is — no re-bind and
  * no second `start`, so a plugin reload never opens a listen gap on the port.
  * A pending close is cancelled because a new holder has arrived.
  *
- * Any failure to create/start rolls the ref count back and rethrows unchanged;
- * the EADDRINUSE probe is a separate concern handled by the caller.
+ * Create/start failures roll the ref count back. A non-EADDRINUSE failure is
+ * rethrown unchanged; EADDRINUSE does not claim ownership (returns null) and
+ * instead starts a probe loop that notices when the port is ours again.
  */
 export async function ensureGateway(deps: EnsureGatewayDeps): Promise<ProxyServer | null> {
   const state = owner()
@@ -71,6 +152,11 @@ export async function ensureGateway(deps: EnsureGatewayDeps): Promise<ProxyServe
     return server
   } catch (error) {
     state.refs--
+    if (isEaddrinuse(error)) {
+      safeLog(deps.log, "gateway port in use; probing for recovery")
+      startProbeLoop(state, deps)
+      return null
+    }
     throw error
   }
 }
@@ -109,14 +195,15 @@ export function releaseGateway(deps: ReleaseGatewayDeps): void {
 }
 
 /**
- * Drop the process-wide state and clear any pending timer. Test isolation only:
- * a fresh owner is lazily created by the next ensure/release/ref-count call.
+ * Drop the process-wide state and clear any pending timers. Test isolation
+ * only: a fresh owner is lazily created by the next ensure/release/ref-count
+ * call.
  */
 export function resetGatewayOwnerForTests(): void {
   const state = readOwner()
-  if (state?.closeTimer !== null && state?.closeTimer !== undefined) {
-    clearTimeout(state.closeTimer)
-  }
+  if (state === undefined) return
+  if (state.closeTimer !== null) clearTimeout(state.closeTimer)
+  if (state.probeTimer !== null) clearInterval(state.probeTimer)
   delete (globalThis as unknown as GlobalWithOwner)[OWNER_KEY]
 }
 

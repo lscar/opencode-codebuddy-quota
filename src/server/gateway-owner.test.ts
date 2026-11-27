@@ -1,12 +1,12 @@
 import { afterEach, describe, expect, it } from "bun:test"
-import type { GatewayOwnerState } from "./gateway-owner"
+import type { EnsureGatewayDeps, GatewayOwnerState } from "./gateway-owner"
 import {
   ensureGateway,
   getGatewayRefCount,
   releaseGateway,
   resetGatewayOwnerForTests,
 } from "./gateway-owner"
-import type { ProxyServer } from "./proxy"
+import { HEALTH_BODY, type ProxyServer } from "./proxy"
 
 const PORT = 7688
 const KEY = Symbol.for("codebuddy-quota.gateway.owner")
@@ -41,23 +41,20 @@ interface MakeOptions {
   graceMs?: number
   log?: (s: string) => void
   start?: (s: ProxyServer, port: number) => Promise<void>
+  probe?: () => Promise<boolean>
+  probeMs?: number
+  fetchImpl?: typeof fetch
 }
 
 function makeDeps(
   createServer: () => ProxyServer,
   options: MakeOptions = {},
 ): {
-  deps: {
-    port: number
-    createServer: () => ProxyServer
-    start: (s: ProxyServer, port: number) => Promise<void>
-    log: (s: string) => void
-    graceMs?: number
-  }
+  deps: EnsureGatewayDeps
   stats: { created: number; starts: number }
 } {
   const stats = { created: 0, starts: 0 }
-  const deps = {
+  const deps: EnsureGatewayDeps = {
     port: PORT,
     createServer: () => {
       stats.created++
@@ -71,6 +68,9 @@ function makeDeps(
       }),
     log: options.log ?? noLog,
     ...(options.graceMs === undefined ? {} : { graceMs: options.graceMs }),
+    ...(options.probe === undefined ? {} : { probe: options.probe }),
+    ...(options.probeMs === undefined ? {} : { probeMs: options.probeMs }),
+    ...(options.fetchImpl === undefined ? {} : { fetchImpl: options.fetchImpl }),
   }
   return { deps, stats }
 }
@@ -212,5 +212,222 @@ describe("gateway owner", () => {
     callbacks[1]!() // current timer runs
     expect(server.closes).toBe(1)
     expect(state()?.server).toBe(null)
+  })
+})
+
+/** A realistic Node-style EADDRINUSE failure (code + message). */
+function eaddrinuseError(): NodeJS.ErrnoException {
+  const error = new Error(
+    "listen EADDRINUSE: address already in use 127.0.0.1:7688",
+  ) as NodeJS.ErrnoException
+  error.code = "EADDRINUSE"
+  return error
+}
+
+interface FetchCall {
+  url: string
+  signal: AbortSignal | undefined
+}
+
+/** Build a `typeof fetch` seam that records calls without touching the network. */
+function fakeFetch(
+  outcome: { status: number; body: string } | Error,
+): { fetchImpl: typeof fetch; calls: FetchCall[] } {
+  const calls: FetchCall[] = []
+  const fetchImpl = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = String(input)
+    calls.push({ url, signal: init?.signal as AbortSignal | undefined })
+    if (outcome instanceof Error) throw outcome
+    return {
+      status: outcome.status,
+      ok: outcome.status >= 200 && outcome.status < 300,
+      json: async () => JSON.parse(outcome.body),
+    } as unknown as Response
+  }) as unknown as typeof fetch
+  return { fetchImpl, calls }
+}
+
+describe("gateway owner — EADDRINUSE probe", () => {
+  it("(a) EADDRINUSE returns null without claiming ownership; probe stops on true", async () => {
+    const server = fakeServer()
+    let ticks = 0
+    const { deps } = makeDeps(() => server, {
+      start: async () => {
+        throw eaddrinuseError()
+      },
+      probe: async () => {
+        ticks++
+        return ticks >= 2 // false, then true
+      },
+      probeMs: 5,
+    })
+
+    try {
+      expect(await ensureGateway(deps)).toBe(null)
+      expect(getGatewayRefCount()).toBe(0)
+      expect(state()?.server).toBe(null)
+      expect(state()?.probeTimer).not.toBe(null)
+
+      await sleep(120)
+      expect(ticks).toBeGreaterThanOrEqual(2)
+      expect(state()?.probeTimer).toBe(null) // stopped once probe returned true
+      const settled = ticks
+      await sleep(60)
+      expect(ticks).toBe(settled) // no further ticks
+    } finally {
+      resetGatewayOwnerForTests()
+    }
+  })
+
+  it("(b) a non-EADDRINUSE start error rethrows, rolls back refs, and starts no probe", async () => {
+    const server = fakeServer()
+    const boom = new Error("boom")
+    let probeCalls = 0
+    const { deps, stats } = makeDeps(() => server, {
+      start: async () => {
+        throw boom
+      },
+      probe: async () => {
+        probeCalls++
+        return true
+      },
+      probeMs: 5,
+    })
+
+    await expect(ensureGateway(deps)).rejects.toBe(boom)
+    expect(getGatewayRefCount()).toBe(0)
+    expect(state()?.server).toBe(null)
+    expect(state()?.probeTimer).toBe(null)
+    expect(probeCalls).toBe(0)
+    expect(stats.created).toBe(1)
+    await sleep(30)
+    expect(probeCalls).toBe(0)
+  })
+
+  it("(c) the default probe calls the bare /health URL and accepts only the exact health body", async () => {
+    const cases: Array<{
+      name: string
+      outcome: { status: number; body: string } | Error
+      healthy: boolean
+    }> = [
+      { name: "valid body", outcome: { status: 200, body: HEALTH_BODY }, healthy: true },
+      {
+        name: "wrong body",
+        outcome: { status: 200, body: '{"status":"ok","service":"other"}' },
+        healthy: false,
+      },
+      { name: "non-200", outcome: { status: 503, body: HEALTH_BODY }, healthy: false },
+      { name: "throw", outcome: new Error("network down"), healthy: false },
+    ]
+
+    for (const testCase of cases) {
+      resetGatewayOwnerForTests()
+      const { fetchImpl, calls } = fakeFetch(testCase.outcome)
+      const { deps } = makeDeps(() => fakeServer(), {
+        start: async () => {
+          throw eaddrinuseError()
+        },
+        fetchImpl,
+        probeMs: 5,
+      })
+
+      try {
+        expect(await ensureGateway(deps)).toBe(null)
+        await sleep(80)
+        expect(calls.length).toBeGreaterThan(0)
+        expect(calls[0]!.url).toBe(`http://127.0.0.1:${PORT}/health`)
+        expect(calls[0]!.url).not.toContain("?") // bare path only
+        expect(calls[0]!.signal).toBeInstanceOf(AbortSignal)
+        if (testCase.healthy) {
+          expect(calls.length).toBe(1) // loop stopped
+          expect(state()?.probeTimer).toBe(null)
+        } else {
+          expect(calls.length).toBeGreaterThan(1) // loop keeps probing
+          expect(state()?.probeTimer).not.toBe(null)
+        }
+      } finally {
+        resetGatewayOwnerForTests()
+      }
+    }
+  })
+
+  it("(d) resetGatewayOwnerForTests clears the probe interval", async () => {
+    let probeCalls = 0
+    const { deps } = makeDeps(() => fakeServer(), {
+      start: async () => {
+        throw eaddrinuseError()
+      },
+      probe: async () => {
+        probeCalls++
+        return false // never stops on its own — only reset can clear it
+      },
+      probeMs: 5,
+    })
+
+    expect(await ensureGateway(deps)).toBe(null)
+    await sleep(40)
+    expect(probeCalls).toBeGreaterThan(0)
+    const beforeReset = probeCalls
+
+    resetGatewayOwnerForTests()
+    expect(state()).toBeUndefined()
+    await sleep(60)
+    expect(probeCalls).toBe(beforeReset) // no ticks survived the reset
+  })
+
+  it("(e) EADDRINUSE is recognized by message text or by code alone", async () => {
+    const errors: unknown[] = [
+      new Error("listen EADDRINUSE 127.0.0.1:7688"),
+      new Error("listen address already in use 127.0.0.1:7688"),
+      Object.assign(new Error("bind failed"), { code: "EADDRINUSE" }),
+    ]
+    for (const error of errors) {
+      resetGatewayOwnerForTests()
+      const { deps } = makeDeps(() => fakeServer(), {
+        start: async () => {
+          throw error
+        },
+        probe: async () => true,
+        probeMs: 100,
+      })
+      try {
+        expect(await ensureGateway(deps)).toBe(null)
+        expect(getGatewayRefCount()).toBe(0)
+        expect(state()?.probeTimer).not.toBe(null)
+      } finally {
+        resetGatewayOwnerForTests()
+      }
+    }
+  })
+
+  it("(f) a throwing probe is logged and tolerated, and a throwing logger cannot break the loop", async () => {
+    const logs: string[] = []
+    const log = (message: string) => {
+      logs.push(message)
+      throw new Error("logger down")
+    }
+    let ticks = 0
+    const { deps } = makeDeps(() => fakeServer(), {
+      start: async () => {
+        throw eaddrinuseError()
+      },
+      log,
+      probe: async () => {
+        ticks++
+        if (ticks === 1) throw new Error("probe down")
+        return true
+      },
+      probeMs: 5,
+    })
+
+    try {
+      expect(await ensureGateway(deps)).toBe(null) // the throwing logger must not break ensure
+      await sleep(80)
+      expect(ticks).toBeGreaterThanOrEqual(2)
+      expect(state()?.probeTimer).toBe(null)
+      expect(logs.some((message) => message.includes("probe down"))).toBe(true)
+    } finally {
+      resetGatewayOwnerForTests()
+    }
   })
 })
