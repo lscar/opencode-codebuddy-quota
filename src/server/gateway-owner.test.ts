@@ -430,4 +430,36 @@ describe("gateway owner — EADDRINUSE probe", () => {
       resetGatewayOwnerForTests()
     }
   })
+
+  it("(g) a redundant release after EADDRINUSE cannot underflow refs or block a later close", async () => {
+    const failed = fakeServer()
+    const bound = fakeServer()
+    const { deps: failedDeps } = makeDeps(() => failed, {
+      start: async () => {
+        throw eaddrinuseError()
+      },
+      probe: async () => true,
+      probeMs: 1_000, // cleared by reset; no tick needed in this test
+    })
+
+    resetGatewayOwnerForTests()
+    expect(await ensureGateway(failedDeps)).toBe(null)
+    expect(getGatewayRefCount()).toBe(0)
+
+    // Task 4 disposes a null proxy too: that release must not drive refs below zero
+    // nor schedule a close for a holder that never existed.
+    releaseGateway({ log: noLog, graceMs: 10 })
+    expect(getGatewayRefCount()).toBe(0)
+    expect(state()?.closeTimer).toBe(null)
+
+    const { deps: boundDeps } = makeDeps(() => bound)
+    expect(await ensureGateway(boundDeps)).toBe(bound)
+    expect(getGatewayRefCount()).toBe(1)
+
+    releaseGateway({ log: noLog, graceMs: 10 })
+    expect(getGatewayRefCount()).toBe(0)
+    await sleep(45)
+    expect(bound.closes).toBe(1)
+    expect(state()?.server).toBe(null)
+  })
 })

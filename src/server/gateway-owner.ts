@@ -173,8 +173,12 @@ export async function ensureGateway(deps: EnsureGatewayDeps): Promise<ProxyServe
 export function releaseGateway(deps: ReleaseGatewayDeps): void {
   const state = owner()
   state.generation++
-  state.refs--
-  if (state.refs !== 0) return
+  // An EADDRINUSE ensure returns null without holding a ref, but Task 4 still
+  // disposes that null proxy. Clamp so such a redundant release cannot underflow
+  // and permanently prevent a later last-holder release from reaching zero.
+  const hadHolder = state.refs > 0
+  state.refs = Math.max(0, state.refs - 1)
+  if (!hadHolder || state.refs !== 0) return
 
   const generation = state.generation
   if (state.closeTimer !== null) clearTimeout(state.closeTimer)
