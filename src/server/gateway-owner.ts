@@ -12,6 +12,8 @@ export interface GatewayOwnerState {
   closeTimer: ReturnType<typeof setTimeout> | null
   generation: number
   probeTimer: ReturnType<typeof setInterval> | null
+  /** In-flight cold bind; concurrent ensures await it instead of racing a second listen. */
+  starting: Promise<ProxyServer | null> | null
 }
 
 const OWNER_KEY = Symbol.for("codebuddy-quota.gateway.owner")
@@ -41,6 +43,7 @@ function owner(): GatewayOwnerState {
     closeTimer: null,
     generation: 0,
     probeTimer: null,
+    starting: null,
   }
   ;(globalThis as unknown as GlobalWithOwner)[OWNER_KEY] = created
   return created
@@ -145,19 +148,38 @@ export async function ensureGateway(deps: EnsureGatewayDeps): Promise<ProxyServe
     state.closeTimer = null
   }
   if (state.server !== null) return state.server
+  // A concurrent cold start must not race a second bind on the same port.
+  // Everyone arriving while `starting` is pending awaits the same promise, so
+  // start is invoked once and every caller observes the same outcome. The
+  // shared promise normalizes EADDRINUSE to `null` exactly once; each caller
+  // below rolls back its *own* ref when no server was actually acquired.
+  if (state.starting === null) {
+    state.starting = (async () => {
+      try {
+        const server = deps.createServer()
+        await deps.start(server, deps.port)
+        state.server = server
+        return server
+      } catch (error) {
+        if (isEaddrinuse(error)) {
+          safeLog(deps.log, "gateway port in use; probing for recovery")
+          startProbeLoop(state, deps)
+          return null
+        }
+        throw error
+      }
+    })()
+  }
+  const starting = state.starting
   try {
-    const server = deps.createServer()
-    await deps.start(server, deps.port)
-    state.server = server
+    const server = await starting
+    if (server === null) state.refs-- // EADDRINUSE: this caller never owned a server
     return server
   } catch (error) {
-    state.refs--
-    if (isEaddrinuse(error)) {
-      safeLog(deps.log, "gateway port in use; probing for recovery")
-      startProbeLoop(state, deps)
-      return null
-    }
+    state.refs-- // failed bind: roll back this caller's own ref
     throw error
+  } finally {
+    if (state.starting === starting) state.starting = null
   }
 }
 
@@ -172,13 +194,17 @@ export async function ensureGateway(deps: EnsureGatewayDeps): Promise<ProxyServe
  */
 export function releaseGateway(deps: ReleaseGatewayDeps): void {
   const state = owner()
-  state.generation++
   // An EADDRINUSE ensure returns null without holding a ref, but Task 4 still
   // disposes that null proxy. Clamp so such a redundant release cannot underflow
   // and permanently prevent a later last-holder release from reaching zero.
+  // A redundant release must also leave `generation` untouched: bumping it would
+  // invalidate an already-scheduled close timer and leak the port via a different
+  // path. Only a real holder drop advances the generation.
   const hadHolder = state.refs > 0
+  if (!hadHolder) return
+  state.generation++
   state.refs = Math.max(0, state.refs - 1)
-  if (!hadHolder || state.refs !== 0) return
+  if (state.refs !== 0) return
 
   const generation = state.generation
   if (state.closeTimer !== null) clearTimeout(state.closeTimer)

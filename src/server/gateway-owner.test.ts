@@ -213,6 +213,59 @@ describe("gateway owner", () => {
     expect(server.closes).toBe(1)
     expect(state()?.server).toBe(null)
   })
+
+  it("(g) concurrent cold ensures share one in-flight start (single bind, both hold refs)", async () => {
+    const server = fakeServer()
+    // Hold the first start open until both callers have entered the cold path.
+    let beginFirst: () => void = () => {}
+    const firstStarted = new Promise<void>((resolve) => {
+      beginFirst = resolve
+    })
+    let startCalls = 0
+    const { deps, stats } = makeDeps(() => server, {
+      start: async (s: ProxyServer, port: number) => {
+        startCalls++
+        if (startCalls === 1) {
+          await firstStarted // keep state.server null while caller 2 arrives
+          await s.start(port)
+          return
+        }
+        // A second concurrent cold bind would collide on a real socket.
+        throw eaddrinuseError()
+      },
+    })
+
+    const first = ensureGateway(deps)
+    // Let caller 1 reach the await inside start before caller 2 enters.
+    await Promise.resolve()
+    await Promise.resolve()
+    const second = ensureGateway(deps)
+    beginFirst()
+
+    const [a, b] = await Promise.all([first, second])
+    // Both callers must observe the single bound server, not a null proxy.
+    expect(a).toBe(server)
+    expect(b).toBe(server)
+    expect(stats.created).toBe(1)
+    expect(startCalls).toBe(1) // only one concurrent bind reached start
+    expect(server.starts).toBe(1)
+    expect(getGatewayRefCount()).toBe(2)
+  })
+
+  it("(h) a redundant release after refs hit zero cannot invalidate a pending close timer", async () => {
+    const server = fakeServer()
+    const { deps } = makeDeps(() => server, { graceMs: 15 })
+    await ensureGateway(deps)
+
+    releaseGateway({ log: noLog, graceMs: 15 }) // refs 0, timer scheduled, generation N
+    // A stray/duplicate release arrives while the close timer is pending.
+    releaseGateway({ log: noLog, graceMs: 15 }) // redundant: refs already 0
+
+    await sleep(50)
+    expect(getGatewayRefCount()).toBe(0)
+    expect(server.closes).toBe(1)
+    expect(state()?.server).toBe(null)
+  })
 })
 
 /** A realistic Node-style EADDRINUSE failure (code + message). */
