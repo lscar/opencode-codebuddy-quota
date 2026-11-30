@@ -16,7 +16,8 @@ export interface GatewayOwnerState {
   starting: Promise<ProxyServer | null> | null
 }
 
-const OWNER_KEY = Symbol.for("codebuddy-quota.gateway.owner")
+/** Exposed for tests so they read the real key instead of a hardcoded copy. */
+export const OWNER_KEY = Symbol.for("codebuddy-quota.gateway.owner")
 const DEFAULT_GRACE_MS = 8000
 const DEFAULT_PROBE_MS = 5000
 const PROBE_TIMEOUT_MS = 2000
@@ -54,7 +55,6 @@ export interface EnsureGatewayDeps {
   createServer: () => ProxyServer
   start: (s: ProxyServer, port: number) => Promise<void>
   log: (s: string) => void
-  graceMs?: number
   /** Injected health probe; defaults to an HTTP GET of `/health`. */
   probe?: () => Promise<boolean>
   /** Probe interval in milliseconds (default 5000). */

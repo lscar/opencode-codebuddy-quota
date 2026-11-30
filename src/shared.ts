@@ -1,6 +1,9 @@
 /** The two CodeBuddy sites. Pure type shared by server and GUI bundles. */
 export type Site = "cn" | "intl"
 
+/** Fixed local proxy port. Provider baseURLs in opencode.jsonc are pinned to it. */
+export const PROXY_PORT = 7688
+
 /** A brief account identity sent to the GUI. Never carries a token. */
 export interface AccountBrief {
   id: string

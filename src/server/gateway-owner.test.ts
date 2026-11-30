@@ -3,13 +3,13 @@ import type { EnsureGatewayDeps, GatewayOwnerState } from "./gateway-owner"
 import {
   ensureGateway,
   getGatewayRefCount,
+  OWNER_KEY,
   releaseGateway,
   resetGatewayOwnerForTests,
 } from "./gateway-owner"
 import { HEALTH_BODY, type ProxyServer } from "./proxy"
 
 const PORT = 7688
-const KEY = Symbol.for("codebuddy-quota.gateway.owner")
 const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms))
 const noLog = () => {}
 
@@ -34,11 +34,17 @@ function fakeServer(): FakeServer {
 
 /** Read the process-wide state directly so the tests can assert timer/generation internals. */
 function state(): GatewayOwnerState | undefined {
-  return (globalThis as unknown as Record<PropertyKey, GatewayOwnerState | undefined>)[KEY]
+  return (globalThis as unknown as Record<PropertyKey, GatewayOwnerState | undefined>)[OWNER_KEY]
+}
+
+/** Assert the owner actually exists before reading its nullable fields. */
+function liveState(): GatewayOwnerState {
+  const s = state()
+  expect(s).toBeDefined()
+  return s as GatewayOwnerState
 }
 
 interface MakeOptions {
-  graceMs?: number
   log?: (s: string) => void
   start?: (s: ProxyServer, port: number) => Promise<void>
   probe?: () => Promise<boolean>
@@ -67,7 +73,6 @@ function makeDeps(
         await s.start(port)
       }),
     log: options.log ?? noLog,
-    ...(options.graceMs === undefined ? {} : { graceMs: options.graceMs }),
     ...(options.probe === undefined ? {} : { probe: options.probe }),
     ...(options.probeMs === undefined ? {} : { probeMs: options.probeMs }),
     ...(options.fetchImpl === undefined ? {} : { fetchImpl: options.fetchImpl }),
@@ -98,39 +103,39 @@ describe("gateway owner", () => {
 
   it("(b) a live ref and the grace window both delay close until the last release", async () => {
     const server = fakeServer()
-    const { deps } = makeDeps(() => server, { graceMs: 20 })
+    const { deps } = makeDeps(() => server)
     await ensureGateway(deps)
     await ensureGateway(deps)
 
-    releaseGateway({ log: noLog, graceMs: 20 })
+    releaseGateway({ log: noLog, graceMs: 100 })
     expect(getGatewayRefCount()).toBe(1)
     expect(server.closes).toBe(0)
-    await sleep(40)
+    await sleep(30) // well under the grace window
     expect(server.closes).toBe(0)
 
-    releaseGateway({ log: noLog, graceMs: 20 })
+    releaseGateway({ log: noLog, graceMs: 100 })
     expect(getGatewayRefCount()).toBe(0)
-    expect(state()?.server).toBe(server)
-    await sleep(5)
+    expect(liveState().server).toBe(server)
+    await sleep(30) // still under grace — a narrow 5ms window was flaky on loaded CI
     expect(server.closes).toBe(0)
-    await sleep(45)
+    await sleep(150) // comfortably past grace
     expect(server.closes).toBe(1)
-    expect(state()?.server).toBe(null)
+    expect(liveState().server).toBe(null)
   })
 
   it("(c) an ensure inside grace cancels the timer and keeps the same server", async () => {
     const server = fakeServer()
-    const { deps } = makeDeps(() => server, { graceMs: 60 })
+    const { deps } = makeDeps(() => server)
     await ensureGateway(deps)
-    releaseGateway({ log: noLog, graceMs: 60 })
-    expect(state()?.closeTimer).not.toBe(null)
+    releaseGateway({ log: noLog, graceMs: 100 })
+    expect(liveState().closeTimer).not.toBe(null)
 
     const reused = await ensureGateway(deps)
     expect(reused).toBe(server)
-    expect(state()?.closeTimer).toBe(null)
-    await sleep(100)
+    expect(liveState().closeTimer).toBe(null)
+    await sleep(150) // comfortably past the original grace deadline
     expect(server.closes).toBe(0)
-    expect(state()?.server).toBe(server)
+    expect(liveState().server).toBe(server)
     expect(getGatewayRefCount()).toBe(1)
   })
 
@@ -138,24 +143,24 @@ describe("gateway owner", () => {
     const first = fakeServer()
     const second = fakeServer()
     const queue = [first, second]
-    const { deps } = makeDeps(() => queue.shift() ?? second, { graceMs: 100 })
+    const { deps } = makeDeps(() => queue.shift() ?? second)
 
     await ensureGateway(deps)
-    releaseGateway({ log: noLog, graceMs: 100 }) // gen 1, timer for `first` originally at +100ms
-    expect(state()?.generation).toBe(1)
+    releaseGateway({ log: noLog, graceMs: 200 }) // gen 1, stale timer would fire at +200ms
+    expect(liveState().generation).toBe(1)
 
     await ensureGateway(deps) // cancels that timer, reuses `first`
-    releaseGateway({ log: noLog, graceMs: 15 }) // gen 2, fresh timer at +15ms
-    expect(state()?.generation).toBe(2)
+    releaseGateway({ log: noLog, graceMs: 30 }) // gen 2, fresh timer at +30ms
+    expect(liveState().generation).toBe(2)
 
-    await sleep(45)
+    await sleep(70) // past gen 2's deadline, well before gen 1's stale deadline
     expect(first.closes).toBe(1)
     expect(second.closes).toBe(0)
 
     await ensureGateway(deps) // binds `second` after `first` was closed
-    expect(state()?.server).toBe(second)
-    await sleep(90) // well past the original +100ms deadline
-    expect(second.closes).toBe(0)
+    expect(liveState().server).toBe(second)
+    await sleep(180) // well past the original gen-1 stale deadline
+    expect(second.closes).toBe(0) // stale timer must not close the newer server
     expect(first.closes).toBe(1)
   })
 
@@ -170,7 +175,7 @@ describe("gateway owner", () => {
 
     await expect(ensureGateway(deps)).rejects.toBe(boom)
     expect(getGatewayRefCount()).toBe(0)
-    expect(state()?.server).toBe(null)
+    expect(liveState().server).toBe(null)
     expect(stats.created).toBe(1)
 
     // The rolled-back owner can bind again on a later attempt.
@@ -186,7 +191,7 @@ describe("gateway owner", () => {
 
   it("(f) a stale timer callback from an older generation is ignored even if it still fires", async () => {
     const server = fakeServer()
-    const { deps } = makeDeps(() => server, { graceMs: 1_000 })
+    const { deps } = makeDeps(() => server)
     await ensureGateway(deps)
 
     // Capture the scheduled callbacks instead of letting time pass: this forces
@@ -205,13 +210,13 @@ describe("gateway owner", () => {
       globalThis.setTimeout = realSetTimeout
     }
 
-    expect(state()?.generation).toBe(2)
+    expect(liveState().generation).toBe(2)
     expect(server.closes).toBe(0)
     callbacks[0]!() // stale timer runs late
     expect(server.closes).toBe(0) // generation mismatch: must not close
     callbacks[1]!() // current timer runs
     expect(server.closes).toBe(1)
-    expect(state()?.server).toBe(null)
+    expect(liveState().server).toBe(null)
   })
 
   it("(g) concurrent cold ensures share one in-flight start (single bind, both hold refs)", async () => {
@@ -254,7 +259,7 @@ describe("gateway owner", () => {
 
   it("(h) a redundant release after refs hit zero cannot invalidate a pending close timer", async () => {
     const server = fakeServer()
-    const { deps } = makeDeps(() => server, { graceMs: 15 })
+    const { deps } = makeDeps(() => server)
     await ensureGateway(deps)
 
     releaseGateway({ log: noLog, graceMs: 15 }) // refs 0, timer scheduled, generation N
@@ -264,7 +269,7 @@ describe("gateway owner", () => {
     await sleep(50)
     expect(getGatewayRefCount()).toBe(0)
     expect(server.closes).toBe(1)
-    expect(state()?.server).toBe(null)
+    expect(liveState().server).toBe(null)
   })
 })
 
@@ -318,12 +323,12 @@ describe("gateway owner — EADDRINUSE probe", () => {
     try {
       expect(await ensureGateway(deps)).toBe(null)
       expect(getGatewayRefCount()).toBe(0)
-      expect(state()?.server).toBe(null)
-      expect(state()?.probeTimer).not.toBe(null)
+      expect(liveState().server).toBe(null)
+      expect(liveState().probeTimer).not.toBe(null)
 
       await sleep(120)
       expect(ticks).toBeGreaterThanOrEqual(2)
-      expect(state()?.probeTimer).toBe(null) // stopped once probe returned true
+      expect(liveState().probeTimer).toBe(null) // stopped once probe returned true
       const settled = ticks
       await sleep(60)
       expect(ticks).toBe(settled) // no further ticks
@@ -349,15 +354,15 @@ describe("gateway owner — EADDRINUSE probe", () => {
 
     await expect(ensureGateway(deps)).rejects.toBe(boom)
     expect(getGatewayRefCount()).toBe(0)
-    expect(state()?.server).toBe(null)
-    expect(state()?.probeTimer).toBe(null)
+    expect(liveState().server).toBe(null)
+    expect(liveState().probeTimer).toBe(null)
     expect(probeCalls).toBe(0)
     expect(stats.created).toBe(1)
     await sleep(30)
     expect(probeCalls).toBe(0)
   })
 
-  it("(c) the default probe calls the bare /health URL and accepts only the exact health body", async () => {
+  it("(c) the default probe calls the bare /health URL and accepts a body with matching status/service", async () => {
     const cases: Array<{
       name: string
       outcome: { status: number; body: string } | Error
@@ -393,10 +398,10 @@ describe("gateway owner — EADDRINUSE probe", () => {
         expect(calls[0]!.signal).toBeInstanceOf(AbortSignal)
         if (testCase.healthy) {
           expect(calls.length).toBe(1) // loop stopped
-          expect(state()?.probeTimer).toBe(null)
+          expect(liveState().probeTimer).toBe(null)
         } else {
           expect(calls.length).toBeGreaterThan(1) // loop keeps probing
-          expect(state()?.probeTimer).not.toBe(null)
+          expect(liveState().probeTimer).not.toBe(null)
         }
       } finally {
         resetGatewayOwnerForTests()
@@ -446,7 +451,7 @@ describe("gateway owner — EADDRINUSE probe", () => {
       try {
         expect(await ensureGateway(deps)).toBe(null)
         expect(getGatewayRefCount()).toBe(0)
-        expect(state()?.probeTimer).not.toBe(null)
+        expect(liveState().probeTimer).not.toBe(null)
       } finally {
         resetGatewayOwnerForTests()
       }
@@ -477,7 +482,7 @@ describe("gateway owner — EADDRINUSE probe", () => {
       expect(await ensureGateway(deps)).toBe(null) // the throwing logger must not break ensure
       await sleep(80)
       expect(ticks).toBeGreaterThanOrEqual(2)
-      expect(state()?.probeTimer).toBe(null)
+      expect(liveState().probeTimer).toBe(null)
       expect(logs.some((message) => message.includes("probe down"))).toBe(true)
     } finally {
       resetGatewayOwnerForTests()
@@ -503,7 +508,7 @@ describe("gateway owner — EADDRINUSE probe", () => {
     // nor schedule a close for a holder that never existed.
     releaseGateway({ log: noLog, graceMs: 10 })
     expect(getGatewayRefCount()).toBe(0)
-    expect(state()?.closeTimer).toBe(null)
+    expect(liveState().closeTimer).toBe(null)
 
     const { deps: boundDeps } = makeDeps(() => bound)
     expect(await ensureGateway(boundDeps)).toBe(bound)
@@ -513,7 +518,7 @@ describe("gateway owner — EADDRINUSE probe", () => {
     expect(getGatewayRefCount()).toBe(0)
     await sleep(45)
     expect(bound.closes).toBe(1)
-    expect(state()?.server).toBe(null)
+    expect(liveState().server).toBe(null)
   })
 
   it("(h) the probe loop is stopped when the last holder releases with no owned server", async () => {
@@ -532,12 +537,12 @@ describe("gateway owner — EADDRINUSE probe", () => {
     expect(await ensureGateway(deps)).toBe(null) // refs rolled back to 0, probe running
     await sleep(30)
     expect(probeCalls).toBeGreaterThan(0)
-    expect(state()?.probeTimer).not.toBe(null)
+    expect(liveState().probeTimer).not.toBe(null)
 
     // A null-proxy setup still disposes. With no owner and refs 0, the probe
     // loop must be torn down instead of leaking past the plugin's lifetime.
     releaseGateway({ log: noLog, graceMs: 10 })
-    expect(state()?.probeTimer).toBe(null)
+    expect(liveState().probeTimer).toBe(null)
     const settled = probeCalls
     await sleep(40)
     expect(probeCalls).toBe(settled) // no ticks after release
@@ -557,7 +562,7 @@ describe("gateway owner — EADDRINUSE probe", () => {
     try {
       expect(await ensureGateway(deps)).toBe(null)
       await sleep(40)
-      expect(state()?.server).toBe(null) // still no ownership
+      expect(liveState().server).toBe(null) // still no ownership
       // The log must not falsely claim the gateway was recovered/taken over.
       expect(logs.some((line) => /recovered the port/i.test(line))).toBe(false)
       expect(logs.some((line) => /no ownership|foreign|not taken/i.test(line))).toBe(true)
