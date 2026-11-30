@@ -936,6 +936,45 @@ describe("handleRequest", () => {
 })
 
 describe("createProxy listen options", () => {
+  it("removes the temporary error listener after a successful bind", async () => {
+    const proto = Server.prototype as unknown as {
+      once: (...args: any[]) => any
+      removeListener: (...args: any[]) => any
+      listen: (...args: any[]) => any
+    }
+    const origOnce = proto.once
+    const origRemove = proto.removeListener
+    const origListen = proto.listen
+    let removedError = false
+    proto.listen = function (...args: any[]) {
+      const callback = args[args.length - 1]
+      if (typeof callback === "function") callback()
+      return this
+    }
+    proto.once = function (event: string, ...rest: any[]) {
+      if (event === "error") {
+        return origOnce.call(this, event, ...rest)
+      }
+      return origOnce.call(this, event, ...rest)
+    }
+    proto.removeListener = function (event: string, ...rest: any[]) {
+      if (event === "error") removedError = true
+      return origRemove.call(this, event, ...rest)
+    }
+    try {
+      const store = createTokenStore({
+        load: () => ({ accounts: { cn: [], intl: [] }, activeId: { cn: null, intl: null }, selected: "cn" }),
+        persist: () => {},
+      })
+      await createProxy({ store }).start(47832)
+      expect(removedError).toBe(true) // temp reject listener was cleaned up
+    } finally {
+      proto.listen = origListen
+      proto.once = origOnce
+      proto.removeListener = origRemove
+    }
+  })
+
   it("uses hardened defaults and lets injected options override them", async () => {
     // Assert the exact object handed to server.listen without binding a real
     // socket: connectivity is covered by proxy.socket.test.ts, and sharing a

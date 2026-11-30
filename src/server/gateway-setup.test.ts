@@ -2,6 +2,7 @@ import { describe, expect, it } from "bun:test"
 import type { EnsureGatewayDeps, ReleaseGatewayDeps } from "./gateway-owner"
 import type { ProxyServer } from "./proxy"
 import { setupGateway, type SetupGatewayDeps } from "./gateway-setup"
+import { PROXY_PORT } from "../shared"
 
 interface Harness {
   deps: SetupGatewayDeps
@@ -55,9 +56,9 @@ describe("setupGateway (server wiring)", () => {
     expect(h.stats.register).toBe(1)
     expect(gw.proxy).toBe(h.proxy)
     expect(h.stats.release).toBe(0)
-    expect(h.ensureArgs[0].port).toBe(7688)
+    expect(h.ensureArgs[0].port).toBe(PROXY_PORT)
     // The injected start seam really starts the server handed to ensureGateway.
-    await h.ensureArgs[0].start(h.proxy, 7688)
+    await h.ensureArgs[0].start(h.proxy, PROXY_PORT)
     expect(h.stats.starts).toBe(1)
 
     await gw.dispose()
@@ -117,5 +118,16 @@ describe("setupGateway (server wiring)", () => {
     expect(logged.some((line) => line.includes("EACCES"))).toBe(true)
     await gw.dispose()
     expect(h.stats.release).toBe(0) // dispose is a no-op
+  })
+
+  it("(e) dispose is idempotent — repeated calls release at most once", async () => {
+    const h = harness() // normal path: real proxy, holds a ref
+    const gw = await setupGateway(h.deps)
+    expect(h.stats.release).toBe(0)
+
+    await gw.dispose()
+    await gw.dispose()
+    await gw.dispose()
+    expect(h.stats.release).toBe(1) // exactly once, not three times
   })
 })

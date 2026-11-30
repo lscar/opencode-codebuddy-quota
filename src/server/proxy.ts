@@ -589,9 +589,15 @@ export function createProxy(deps: {
   return {
     start: (port) =>
       new Promise<void>((resolve, reject) => {
-        server.once("error", reject)
+        const onError = (error: Error) => reject(error)
+        server.once("error", onError)
         const options = { ...DEFAULT_LISTEN_OPTIONS, ...deps.listenOptions }
-        server.listen({ port, host: "127.0.0.1", ...options }, () => resolve())
+        server.listen({ port, host: "127.0.0.1", ...options }, () => {
+          // The temporary bind-error listener must not linger after a successful
+          // listen; otherwise it accumulates on repeated start attempts.
+          server.removeListener("error", onError)
+          resolve()
+        })
       }),
     close: () =>
       new Promise<void>((resolve, reject) => {

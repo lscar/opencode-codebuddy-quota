@@ -60,10 +60,14 @@ export async function setupGateway(deps: SetupGatewayDeps): Promise<GatewaySetup
 
   // Only an instance that actually acquired a ref may release it. Releasing
   // from a null-proxy instance would decrement a *different* live holder and,
-  // after grace, close a server this instance never owned.
+  // after grace, close a server this instance never owned. The released guard
+  // makes dispose idempotent so a repeated call cannot double-release.
+  let released = false
   return {
     proxy,
     dispose: async () => {
+      if (released) return
+      released = true
       if (holdsRef) await deps.releaseGateway({ log: deps.log })
     },
   }

@@ -14,6 +14,8 @@ export interface GatewayOwnerState {
   probeTimer: ReturnType<typeof setInterval> | null
   /** In-flight cold bind; concurrent ensures await it instead of racing a second listen. */
   starting: Promise<ProxyServer | null> | null
+  /** In-flight close of the previous server; a new cold bind waits for it. */
+  closing: Promise<void> | null
 }
 
 /** Exposed for tests so they read the real key instead of a hardcoded copy. */
@@ -45,6 +47,7 @@ function owner(): GatewayOwnerState {
     generation: 0,
     probeTimer: null,
     starting: null,
+    closing: null,
   }
   ;(globalThis as unknown as GlobalWithOwner)[OWNER_KEY] = created
   return created
@@ -125,9 +128,10 @@ function makeDefaultProbe(deps: EnsureGatewayDeps): () => Promise<boolean> {
 }
 
 /**
- * Lightweight backstop for a port held by another process or a Windows orphan
- * socket. In-process reloads reuse the shared server and never reach here.
- * The loop is owned by `state`, so a reset (or a newer probe) can cancel it.
+ * Diagnostic backstop for a port held by another process or a Windows orphan
+ * socket. In-process reloads reuse the shared server and never reach here. The
+ * loop only observes /health (own vs foreign via nonce); it never rebinds. The
+ * loop is owned by `state`, so a reset / rebind / newer probe can cancel it.
  */
 function startProbeLoop(state: GatewayOwnerState, deps: EnsureGatewayDeps): void {
   if (state.probeTimer !== null) {
@@ -148,10 +152,11 @@ function startProbeLoop(state: GatewayOwnerState, deps: EnsureGatewayDeps): void
       if (!healthy) return
       clearInterval(timer)
       if (state.probeTimer === timer) state.probeTimer = null
-      // A healthy /health responder only proves *some* gateway answers on the
-      // port; this process never bound it and holds no ownership. Say so, so a
-      // developer is not misled into thinking recovery/takeover succeeded.
-      safeLog(deps.log, "foreign gateway /health detected; probe stopped, no ownership taken")
+      // A healthy /health responder stops the diagnostic probe; this process
+      // never (re)bound the port itself. The default probe already emitted an
+      // own-vs-foreign nonce hint, so keep this line neutral — never claim a
+      // takeover/recovery that did not happen.
+      safeLog(deps.log, "gateway /health responder present; diagnostic probe stopped (no rebind by this process)")
     })()
   }, deps.probeMs ?? DEFAULT_PROBE_MS)
   // Do not keep the process alive solely for the backstop probe.
@@ -166,7 +171,9 @@ function startProbeLoop(state: GatewayOwnerState, deps: EnsureGatewayDeps): void
  *
  * Create/start failures roll the ref count back. A non-EADDRINUSE failure is
  * rethrown unchanged; EADDRINUSE does not claim ownership (returns null) and
- * instead starts a probe loop that notices when the port is ours again.
+ * instead starts a diagnostic probe that watches for a healthy /health responder
+ * (distinguishing own vs foreign by nonce). The probe never rebinds — recovery
+ * still requires a later ensure (e.g. a plugin reload).
  */
 export async function ensureGateway(deps: EnsureGatewayDeps): Promise<ProxyServer | null> {
   const state = owner()
@@ -176,6 +183,10 @@ export async function ensureGateway(deps: EnsureGatewayDeps): Promise<ProxyServe
     state.closeTimer = null
   }
   if (state.server !== null) return state.server
+  // If a previous holder's server is still closing, wait for it to release the
+  // port before attempting a cold bind. Otherwise the bind races the close,
+  // hits EADDRINUSE, and leaves no owner once the old server finishes closing.
+  if (state.closing !== null) await state.closing
   // A concurrent cold start must not race a second bind on the same port.
   // Everyone arriving while `starting` is pending awaits the same promise, so
   // start is invoked once and every caller observes the same outcome. The
@@ -258,13 +269,20 @@ export function releaseGateway(deps: ReleaseGatewayDeps): void {
     if (state.refs !== 0 || state.generation !== generation || state.server === null) return
     const server = state.server
     state.server = null
-    void server.close().catch((error: unknown) => {
+    // Track the in-flight close so a new cold bind waits for the port to be
+    // released instead of racing it (which would EADDRINUSE and strand the
+    // owner). Swallow close failures into a log — setup must stay non-fatal.
+    const closing = server.close().catch((error: unknown) => {
       const reason = String((error as Error)?.message ?? error)
       try {
         deps.log(`gateway close error: ${reason}`)
       } catch {
         // A throwing injected logger must not turn into an unhandled rejection.
       }
+    })
+    state.closing = closing
+    void closing.finally(() => {
+      if (state.closing === closing) state.closing = null
     })
   }, deps.graceMs ?? DEFAULT_GRACE_MS)
 }
