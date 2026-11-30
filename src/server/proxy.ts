@@ -462,6 +462,17 @@ export async function handleRequest(
     return
   }
 
+  // An upstream 401/403 on a request we authenticated is actionable: the shared
+  // gateway uses the first plugin instance's credential store (by design), so a
+  // re-login in a later instance can leave this store holding a stale token.
+  // Keep the response untouched; only emit a hint that maps the symptom to the
+  // known trade-off so it is diagnosable instead of a silent failure.
+  if ((upstream.status === 401 || upstream.status === 403) && !isAggregate) {
+    deps.log?.(
+      `upstream ${upstream.status}: the shared gateway may hold a stale credential from the first plugin instance; restart OpenCode or re-login to refresh it`,
+    )
+  }
+
   copyHeaders(upstream.headers, res)
   res.status(upstream.status)
 

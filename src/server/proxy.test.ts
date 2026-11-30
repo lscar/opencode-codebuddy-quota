@@ -345,6 +345,23 @@ describe("handleRequest", () => {
     expect(res.chunks.join("")).toContain('"code":400')
   })
 
+  it("logs an actionable hint on upstream 401/403 (stale first-instance credential)", async () => {
+    for (const status of [401, 403]) {
+      const logs: string[] = []
+      const fetchImpl = (async () =>
+        new Response("unauthorized", { status, headers: { "content-type": "text/plain" } })
+      ) as unknown as typeof fetch
+      const res = resDouble()
+      await handleRequest({ url: "/cn/v2/chat/completions", method: "POST" }, res, {
+        store: storeWith(), fetchImpl, log: (s) => logs.push(s),
+        readBody: async () => "{}",
+      })
+      expect(res.statusCode).toBe(status) // response passes through unchanged
+      expect(logs.some((l) => l.includes("401") || l.includes("403"))).toBe(true)
+      expect(logs.some((l) => /re-?login|restart|reopen|stale/i.test(l))).toBe(true)
+    }
+  })
+
   it("aggregates SSE into one JSON body when the client asks for stream:false", async () => {
     const sse = [
       'data: {"id":"c1","object":"chat.completion.chunk","created":1,"model":"m","choices":[{"index":0,"delta":{"role":"assistant","content":""},"finish_reason":""}],"usage":null}\n\n',

@@ -76,6 +76,7 @@ bun run build:gui    # 构建桌面端 GUI（dist/gui-experimental.cjs）
 - 每站本期至多一个账号；数据结构预留了多账号，但本期不提供切换 UI。
 - 本地代理是 "confused deputy"：本机任意进程都能借它用 JWT 调上游，接受此风险。
 - 模型倍率名称来自上游 `credits` 字段；上游未声明时倍率标签会省略。
+- 7688 网关在同进程的多个 workspace 间共享，且沿用**首个绑定实例**的凭证与配置（store / models / embeddingMode）。因此插件重载后在 GUI 里重新登录或改嵌入配置，代理仍用首实例的旧值；若上游返回 401/403，日志会提示「重启 OpenCode 或重新登录」以刷新凭证。这是单监听实例设计的已知取舍。
 
 ## License
 
