@@ -1,4 +1,5 @@
 import { readFileSync, writeFileSync } from "node:fs"
+import { PROXY_PORT } from "../shared"
 import type { ImportedModel } from "./model-info"
 import { withVersion } from "./package-version"
 import { isVersion, packageSpec, PROVIDER_IDS } from "./package-spec"
@@ -543,7 +544,7 @@ export function writeProvider(deps: WriteProviderDeps): WriteModelsResult {
     return { status: "skipped", reason: "invalid package version" }
   }
 
-  const port = deps.proxyPort ?? 7688
+  const port = deps.proxyPort ?? PROXY_PORT
   const site = deps.providerId === "codebuddy-intl" ? "intl" : "cn"
   const baseURL = `http://127.0.0.1:${port}/${site}/v2`
 

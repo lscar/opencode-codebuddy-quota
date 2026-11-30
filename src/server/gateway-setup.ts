@@ -1,7 +1,6 @@
 import type { ensureGateway, releaseGateway } from "./gateway-owner"
 import type { ProxyServer } from "./proxy"
-
-const PROXY_PORT = 7688
+import { PROXY_PORT } from "../shared"
 
 /**
  * Pure startup wiring: acquire the shared gateway, register the RPC handlers,

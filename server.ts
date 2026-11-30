@@ -1,7 +1,7 @@
 import { existsSync, writeFileSync } from "node:fs"
 import { Plugin } from "@opencode/plugin"
 import { CodebuddyQuota } from "./rpc"
-import type { Site } from "./src/shared"
+import { PROXY_PORT, type Site } from "./src/shared"
 import { fetchCatalog } from "./src/server/catalog"
 import { loadConfig, opencodeConfigPath, type QuotaConfig } from "./src/server/config"
 import { writeProvider } from "./src/server/config-writer"
@@ -24,7 +24,6 @@ import { anySignal, timeoutSignal } from "./src/server/signal"
 import { createTokenStore } from "./src/server/token-store"
 import { fetchUpstream } from "./src/server/upstream"
 
-const PROXY_PORT = 7688
 const UPSTREAM_TIMEOUT_MS = 15_000
 
 /** Offline inputs the /v2/models list is built from; injected so the seam is testable. */

@@ -3,7 +3,7 @@ import { Server } from "node:http"
 import { createLocalEmbedder, resetLocalEmbedderForTests } from "./embedding-local"
 import type { SiteAuth } from "./login"
 import { createTokenStore } from "./token-store"
-import { createProxy, handleRequest, HEALTH_BODY, routeSite, upstreamUrl, type ProxyRequest, type ProxyResponse } from "./proxy"
+import { createProxy, DEFAULT_LISTEN_OPTIONS, handleRequest, HEALTH_BODY, healthBody, processNonce, routeSite, upstreamUrl, type ProxyRequest, type ProxyResponse } from "./proxy"
 
 const auth = (): SiteAuth => ({
   id: "cn:u1",
@@ -76,7 +76,7 @@ describe("handleRequest", () => {
     return store
   }
 
-  it("serves GET /health with the exact contract body and no store/fetch/body access", async () => {
+  it("serves GET /health with the contract fields + process nonce, no store/fetch/body access", async () => {
     const untouched = {
       get: () => { throw new Error("store.get must not be called for /health") },
       ensureFresh: () => { throw new Error("store.ensureFresh must not be called for /health") },
@@ -88,13 +88,22 @@ describe("handleRequest", () => {
 
     expect(res.statusCode).toBe(200)
     expect(res.headers["content-type"]).toBe("application/json")
-    // The literal is spelled out as well as imported: Task 3 parses this wire
-    // body, so drift in the exported constant must fail this test.
+    // Base literal stays pinned; the live wire body adds the process nonce.
     expect(HEALTH_BODY).toBe('{"status":"ok","service":"codebuddy-quota"}')
-    expect(res.chunks.join("")).toBe(HEALTH_BODY)
     const body = JSON.parse(res.chunks.join(""))
     expect(body.status).toBe("ok")
     expect(body.service).toBe("codebuddy-quota")
+    expect(body.nonce).toBe(processNonce())
+    // Stable across calls (globalThis-backed) so a probe can trust the compare.
+    expect(healthBody()).toBe(res.chunks.join(""))
+  })
+
+  it("never enables reusePort (would let two processes split requests and 401)", () => {
+    // Bun's reusePort lets two listeners share the port and the kernel splits
+    // requests across per-process token stores. Pin the invariant here.
+    expect(DEFAULT_LISTEN_OPTIONS).not.toHaveProperty("reusePort")
+    expect(DEFAULT_LISTEN_OPTIONS.reuseAddr).toBe(true)
+    expect(DEFAULT_LISTEN_OPTIONS.exclusive).toBe(false)
   })
 
   it("matches /health exactly, never by prefix or with a query string", async () => {
