@@ -8,11 +8,30 @@ import { collectSse, collectSseFromStream, toChatCompletion } from "./stream-col
 import type { TokenStore } from "./token-store"
 
 /**
- * Exact wire body of `GET /health`. Cross-task contract: a later probe parses
+ * Base fields of `GET /health`. Cross-task contract: a probe parses
  * `status === "ok" && service === "codebuddy-quota"`, so both the keys and the
- * spelling are part of the API. Export it instead of duplicating the literal.
+ * spelling are part of the API. The live body adds a process nonce (below) so a
+ * probe can tell its own gateway from another OpenCode instance on the port.
  */
 export const HEALTH_BODY = '{"status":"ok","service":"codebuddy-quota"}'
+
+const NONCE_KEY = Symbol.for("codebuddy-quota.gateway.nonce")
+
+/** Process-wide nonce, stable across plugin module reloads via globalThis. */
+export function processNonce(): string {
+  const g = globalThis as unknown as Record<PropertyKey, string | undefined>
+  if (!g[NONCE_KEY]) g[NONCE_KEY] = crypto.randomUUID()
+  return g[NONCE_KEY] as string
+}
+
+/** Live health body: base fields plus the process nonce. */
+export function healthBody(): string {
+  return JSON.stringify({
+    status: "ok",
+    service: "codebuddy-quota",
+    nonce: processNonce(),
+  })
+}
 
 export function routeSite(url: string): Site | null {
   if (url.startsWith("/cn/v2/")) return "cn"
@@ -258,7 +277,7 @@ export async function handleRequest(
   if ((req.method === "GET" || req.method === undefined) && req.url === "/health") {
     res.setHeader("Content-Type", "application/json")
     res.status(200)
-    res.end(HEALTH_BODY)
+    res.end(healthBody())
     return
   }
 
@@ -475,7 +494,14 @@ export interface ListenOptions {
   exclusive?: boolean
 }
 
-const DEFAULT_LISTEN_OPTIONS: Required<ListenOptions> = { reuseAddr: true, exclusive: false }
+/**
+ * Bind options for the fixed local port. `exclusive:false` relaxes Windows
+ * SO_EXCLUSIVEADDRUSE so a crashed predecessor's orphan socket can be rebound.
+ * NOTE: never add `reusePort`. Under Bun, `reusePort` lets two processes bind the
+ * same port and the kernel splits requests across them — with per-process token
+ * stores that yields intermittent 401s. A guard test pins this invariant.
+ */
+export const DEFAULT_LISTEN_OPTIONS: Required<ListenOptions> = { reuseAddr: true, exclusive: false }
 
 export function createProxy(deps: {
   store: TokenStore

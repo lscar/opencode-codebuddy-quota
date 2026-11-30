@@ -7,7 +7,7 @@ import {
   releaseGateway,
   resetGatewayOwnerForTests,
 } from "./gateway-owner"
-import { HEALTH_BODY, type ProxyServer } from "./proxy"
+import { healthBody, processNonce, type ProxyServer } from "./proxy"
 
 const PORT = 7688
 const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms))
@@ -362,30 +362,39 @@ describe("gateway owner — EADDRINUSE probe", () => {
     expect(probeCalls).toBe(0)
   })
 
-  it("(c) the default probe calls the bare /health URL and accepts a body with matching status/service", async () => {
+  it("(c) the default probe calls bare /health and gates on status/service + process nonce", async () => {
+    const foreignBody = JSON.stringify({
+      status: "ok",
+      service: "codebuddy-quota",
+      nonce: processNonce() + "-foreign",
+    })
     const cases: Array<{
       name: string
       outcome: { status: number; body: string } | Error
       healthy: boolean
+      foreignLog?: boolean
     }> = [
-      { name: "valid body", outcome: { status: 200, body: HEALTH_BODY }, healthy: true },
+      { name: "own gateway", outcome: { status: 200, body: healthBody() }, healthy: true },
       {
         name: "wrong body",
         outcome: { status: 200, body: '{"status":"ok","service":"other"}' },
         healthy: false,
       },
-      { name: "non-200", outcome: { status: 503, body: HEALTH_BODY }, healthy: false },
+      { name: "non-200", outcome: { status: 503, body: healthBody() }, healthy: false },
       { name: "throw", outcome: new Error("network down"), healthy: false },
+      { name: "foreign nonce", outcome: { status: 200, body: foreignBody }, healthy: false, foreignLog: true },
     ]
 
     for (const testCase of cases) {
       resetGatewayOwnerForTests()
       const { fetchImpl, calls } = fakeFetch(testCase.outcome)
+      const logs: string[] = []
       const { deps } = makeDeps(() => fakeServer(), {
         start: async () => {
           throw eaddrinuseError()
         },
         fetchImpl,
+        log: (s) => logs.push(s),
         probeMs: 5,
       })
 
@@ -402,6 +411,10 @@ describe("gateway owner — EADDRINUSE probe", () => {
         } else {
           expect(calls.length).toBeGreaterThan(1) // loop keeps probing
           expect(liveState().probeTimer).not.toBe(null)
+        }
+        if (testCase.foreignLog) {
+          expect(logs.some((l) => l.includes("another OpenCode instance"))).toBe(true)
+          expect(logs.some((l) => l.includes("close the duplicate"))).toBe(true)
         }
       } finally {
         resetGatewayOwnerForTests()

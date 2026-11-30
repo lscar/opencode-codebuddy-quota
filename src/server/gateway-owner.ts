@@ -1,4 +1,4 @@
-import { HEALTH_BODY, type ProxyServer } from "./proxy"
+import { HEALTH_BODY, processNonce, type ProxyServer } from "./proxy"
 
 /**
  * Process-wide owner of the single bound gateway. The state lives on globalThis
@@ -84,17 +84,40 @@ function isEaddrinuse(error: unknown): boolean {
   return /EADDRINUSE|address already in use/i.test(text)
 }
 
-/** Default probe: a bare `GET /health` answering only with the exact health body. */
+/**
+ * Default probe: a bare `GET /health`. The body carries a process nonce so the
+ * probe distinguishes its own gateway (nonce matches) from another OpenCode
+ * instance serving the same port (nonce differs) — a foreign gateway is not
+ * "recovered"; we log an actionable hint and keep probing without taking over.
+ */
 function makeDefaultProbe(deps: EnsureGatewayDeps): () => Promise<boolean> {
   const fetchImpl = deps.fetchImpl ?? fetch
+  let foreignReported = false
   return async () => {
     try {
       const response = await fetchImpl(`http://127.0.0.1:${deps.port}/health`, {
         signal: AbortSignal.timeout(PROBE_TIMEOUT_MS),
       })
       if (response.status !== 200) return false
-      const body = (await response.json()) as { status?: string; service?: string } | null
-      return body?.status === HEALTH_FIELDS.status && body?.service === HEALTH_FIELDS.service
+      const body = (await response.json()) as {
+        status?: string
+        service?: string
+        nonce?: string
+      } | null
+      if (body?.status !== HEALTH_FIELDS.status || body?.service !== HEALTH_FIELDS.service) {
+        return false
+      }
+      if (body.nonce !== processNonce()) {
+        if (!foreignReported) {
+          foreignReported = true
+          safeLog(
+            deps.log,
+            `another OpenCode instance is serving port ${deps.port}; close the duplicate instance (no takeover)`,
+          )
+        }
+        return false
+      }
+      return true
     } catch {
       return false
     }
