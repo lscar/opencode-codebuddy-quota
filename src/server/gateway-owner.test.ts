@@ -515,4 +515,54 @@ describe("gateway owner — EADDRINUSE probe", () => {
     expect(bound.closes).toBe(1)
     expect(state()?.server).toBe(null)
   })
+
+  it("(h) the probe loop is stopped when the last holder releases with no owned server", async () => {
+    let probeCalls = 0
+    const { deps } = makeDeps(() => fakeServer(), {
+      start: async () => {
+        throw eaddrinuseError()
+      },
+      probe: async () => {
+        probeCalls++
+        return false // port stays foreign; loop would run forever
+      },
+      probeMs: 5,
+    })
+
+    expect(await ensureGateway(deps)).toBe(null) // refs rolled back to 0, probe running
+    await sleep(30)
+    expect(probeCalls).toBeGreaterThan(0)
+    expect(state()?.probeTimer).not.toBe(null)
+
+    // A null-proxy setup still disposes. With no owner and refs 0, the probe
+    // loop must be torn down instead of leaking past the plugin's lifetime.
+    releaseGateway({ log: noLog, graceMs: 10 })
+    expect(state()?.probeTimer).toBe(null)
+    const settled = probeCalls
+    await sleep(40)
+    expect(probeCalls).toBe(settled) // no ticks after release
+  })
+
+  it("(i) recovery log states no ownership was taken (foreign /health responder)", async () => {
+    const logs: string[] = []
+    const { deps } = makeDeps(() => fakeServer(), {
+      start: async () => {
+        throw eaddrinuseError()
+      },
+      log: (s) => logs.push(s),
+      probe: async () => true, // a /health responder appears
+      probeMs: 5,
+    })
+
+    try {
+      expect(await ensureGateway(deps)).toBe(null)
+      await sleep(40)
+      expect(state()?.server).toBe(null) // still no ownership
+      // The log must not falsely claim the gateway was recovered/taken over.
+      expect(logs.some((line) => /recovered the port/i.test(line))).toBe(false)
+      expect(logs.some((line) => /no ownership|foreign|not taken/i.test(line))).toBe(true)
+    } finally {
+      resetGatewayOwnerForTests()
+    }
+  })
 })

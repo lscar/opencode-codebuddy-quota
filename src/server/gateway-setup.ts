@@ -28,12 +28,26 @@ export interface GatewaySetup {
  * dispose must never close it directly.
  */
 export async function setupGateway(deps: SetupGatewayDeps): Promise<GatewaySetup> {
-  const proxy = await deps.ensureGateway({
-    port: PROXY_PORT,
-    createServer: deps.createServer,
-    start: (server, port) => server.start(port),
-    log: deps.log,
-  })
+  let proxy: ProxyServer | null
+  try {
+    proxy = await deps.ensureGateway({
+      port: PROXY_PORT,
+      createServer: deps.createServer,
+      start: (server, port) => server.start(port),
+      log: deps.log,
+    })
+  } catch (error) {
+    // A bind failure other than EADDRINUSE must stay non-fatal, as it was before
+    // the shared-owner refactor: log it and let the rest of setup (RPC/providers)
+    // proceed. ensureGateway already rolled back its own ref, so do not release.
+    const reason = String((error as Error)?.message ?? error)
+    try {
+      deps.log(`gateway bind failed; proxy unavailable (non-fatal): ${reason}`)
+    } catch {
+      // a throwing logger must never turn a non-fatal bind failure fatal
+    }
+    return { proxy: null, dispose: async () => {} }
+  }
 
   try {
     await deps.register()

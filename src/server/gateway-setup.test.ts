@@ -94,16 +94,25 @@ describe("setupGateway (server wiring)", () => {
     expect(h.stats.closes).toBe(0)
   })
 
-  it("(d) ensure failure does not double-release (T2 already rolled back)", async () => {
-    const boom = new Error("bind failed")
+  it("(d) a non-EADDRINUSE ensure failure is non-fatal: logged, no register, null proxy", async () => {
+    const boom = new Error("bind failed: EACCES")
+    const logged: string[] = []
     const h = harness({
       ensureGateway: async () => {
         throw boom
       },
+      log: (s) => logged.push(s),
     })
 
-    await expect(setupGateway(h.deps)).rejects.toBe(boom)
-    expect(h.stats.release).toBe(0)
+    // A failed bind must not abort plugin setup — the baseline only logged it.
+    const gw = await setupGateway(h.deps)
+
+    expect(gw.proxy).toBe(null)
     expect(h.stats.register).toBe(0)
+    expect(h.stats.release).toBe(0) // T2 already rolled back its own ref
+    expect(logged.some((line) => line.includes("EACCES"))).toBe(true)
+    // dispose after a failed setup must stay a no-op, not throw
+    await gw.dispose()
+    expect(h.stats.release).toBe(0)
   })
 })
