@@ -7,6 +7,8 @@ import { loadConfig, opencodeConfigPath, type QuotaConfig } from "./src/server/c
 import { writeProvider } from "./src/server/config-writer"
 import { clearLocalEmbedderMemo, createLocalEmbedder, type LocalEmbedding } from "./src/server/embedding-local"
 import { resolveEmbeddingMode } from "./src/server/embedding-mode"
+import { setupGateway } from "./src/server/gateway-setup"
+import { ensureGateway, releaseGateway } from "./src/server/gateway-owner"
 import type { SiteAuth } from "./src/server/login"
 import { createDedupedLogger } from "./src/server/logger"
 import { buildModels } from "./src/server/model-info"
@@ -152,9 +154,6 @@ export default Plugin.define({
       log,
     })
 
-    // Local reverse proxy: providers point here; the proxy injects the current
-    // site's JWT on each request. Port conflicts are logged and non-fatal to the
-    // rest of the panel.
     // One config read feeds both the warmup decision and proxy routing, so the
     // two can never disagree. startPrewarm fires the warmup asynchronously and
     // swallows its failures; it never blocks startup.
@@ -162,19 +161,6 @@ export default Plugin.define({
     const embeddingMode = startPrewarm(config, {
       warmLocalModel, createLocalEmbedder, clearLocalEmbedderMemo, log,
     })
-
-    // The proxy's lazy fallback must target the configured id too, otherwise a
-    // request would build a different model from the one prewarm verified.
-    const proxy = createProxy({
-      store, log, models, embeddingMode,
-      localEmbeddingModel: config.local_embedding_model,
-    })
-    try {
-      await proxy.start(PROXY_PORT)
-      log(`local proxy listening on 127.0.0.1:${PROXY_PORT}`)
-    } catch (error) {
-      log(`local proxy could not bind ${PROXY_PORT}: ${String((error as Error)?.message ?? error)}`)
-    }
 
     /** Import one site's models; reused after login so a new account lands in config. */
     const importSite = async (
@@ -232,13 +218,34 @@ export default Plugin.define({
       log,
       afterLogin: async (site) => importSite(site, await importDeps()),
     })
-    const registration = await ctx.rpc.register(CodebuddyQuota, handlers)
+    // Local reverse proxy: providers point here; the proxy injects the current
+    // site's JWT on each request. The first plugin instance binds the port; a
+    // reload reuses the process-wide server, so there is no dispose/setup
+    // listen gap. Port conflicts are logged by the owner and stay non-fatal.
+    // The proxy's lazy fallback must target the configured id too, otherwise a
+    // request would build a different model from the one prewarm verified.
+    let registration: { dispose(): void } | null = null
+    const gw = await setupGateway({
+      ensureGateway,
+      releaseGateway,
+      createServer: () =>
+        createProxy({
+          store, log, models, embeddingMode,
+          localEmbeddingModel: config.local_embedding_model,
+        }),
+      register: async () => {
+        const result = await ctx.rpc.register(CodebuddyQuota, handlers)
+        registration = result
+        return result
+      },
+      log,
+    })
 
     return () => {
-      registration.dispose()
-      void proxy.close().catch((error) =>
-        log(`proxy close failed: ${String((error as Error)?.message ?? error)}`),
-      )
+      registration?.dispose()
+      // Only drop our reference; the owner closes the shared server after the
+      // last holder is gone and its grace window has elapsed.
+      void gw.dispose()
     }
   },
 })
