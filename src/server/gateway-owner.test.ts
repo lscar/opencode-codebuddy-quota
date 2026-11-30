@@ -583,4 +583,34 @@ describe("gateway owner — EADDRINUSE probe", () => {
       resetGatewayOwnerForTests()
     }
   })
+
+  it("(k) a successful re-bind after EADDRINUSE clears the stale probe timer", async () => {
+    const server = fakeServer()
+    let shouldFail = true
+    const logs: string[] = []
+    const { deps } = makeDeps(() => server, {
+      start: async (s, port) => {
+        if (shouldFail) throw eaddrinuseError()
+        await s.start(port)
+      },
+      log: (s) => logs.push(s),
+      probe: async () => false,
+      probeMs: 100_000, // prevent auto ticks so the test is deterministic
+    })
+
+    try {
+      expect(await ensureGateway(deps)).toBe(null)
+      expect(liveState().probeTimer).not.toBe(null) // probe started on EADDRINUSE
+
+      // Port frees up; a later ensure binds successfully in this process.
+      shouldFail = false
+      expect(await ensureGateway(deps)).toBe(server)
+      expect(liveState().server).toBe(server)
+      expect(liveState().probeTimer).toBe(null) // stale probe must be torn down
+      await sleep(20)
+      expect(logs.some((l) => /foreign|no ownership|not taken/i.test(l))).toBe(false)
+    } finally {
+      resetGatewayOwnerForTests()
+    }
+  })
 })

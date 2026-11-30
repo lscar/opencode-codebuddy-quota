@@ -98,11 +98,12 @@ describe("handleRequest", () => {
     expect(healthBody()).toBe(res.chunks.join(""))
   })
 
-  it("never enables reusePort (would let two processes split requests and 401)", () => {
-    // Bun's reusePort lets two listeners share the port and the kernel splits
-    // requests across per-process token stores. Pin the invariant here.
+  it("uses only listen options Node/Bun actually recognize", () => {
+    // reusePort would let two processes split requests across token stores → 401.
+    // reuseAddr is NOT a server.listen option (silently ignored) — do not carry
+    // a field that implies Windows orphan-socket recovery it cannot deliver.
     expect(DEFAULT_LISTEN_OPTIONS).not.toHaveProperty("reusePort")
-    expect(DEFAULT_LISTEN_OPTIONS.reuseAddr).toBe(true)
+    expect(DEFAULT_LISTEN_OPTIONS).not.toHaveProperty("reuseAddr")
     expect(DEFAULT_LISTEN_OPTIONS.exclusive).toBe(false)
   })
 
@@ -955,10 +956,10 @@ describe("createProxy listen options", () => {
         persist: () => {},
       })
       await createProxy({ store }).start(port)
-      expect(calls[0]?.[0]).toEqual({ port, host: "127.0.0.1", reuseAddr: true, exclusive: false })
+      expect(calls[0]?.[0]).toEqual({ port, host: "127.0.0.1", exclusive: false })
 
-      await createProxy({ store, listenOptions: { reuseAddr: false, exclusive: true } }).start(port)
-      expect(calls[1]?.[0]).toEqual({ port, host: "127.0.0.1", reuseAddr: false, exclusive: true })
+      await createProxy({ store, listenOptions: { exclusive: true } }).start(port)
+      expect(calls[1]?.[0]).toEqual({ port, host: "127.0.0.1", exclusive: true })
     } finally {
       proto.listen = original
     }

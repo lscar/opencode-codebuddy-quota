@@ -186,6 +186,13 @@ export async function ensureGateway(deps: EnsureGatewayDeps): Promise<ProxyServe
       try {
         const server = deps.createServer()
         await deps.start(server, deps.port)
+        // A successful bind (cold or after a prior EADDRINUSE) means we now own
+        // the port. Any leftover probe from an earlier EADDRINUSE is stale —
+        // clear it so it cannot emit a false "foreign gateway" log or leak.
+        if (state.probeTimer !== null) {
+          clearInterval(state.probeTimer)
+          state.probeTimer = null
+        }
         state.server = server
         return server
       } catch (error) {

@@ -27,7 +27,8 @@ export interface GatewaySetup {
  * dispose must never close it directly.
  */
 export async function setupGateway(deps: SetupGatewayDeps): Promise<GatewaySetup> {
-  let proxy: ProxyServer | null
+  let proxy: ProxyServer | null = null
+  let holdsRef = false
   try {
     proxy = await deps.ensureGateway({
       port: PROXY_PORT,
@@ -35,30 +36,35 @@ export async function setupGateway(deps: SetupGatewayDeps): Promise<GatewaySetup
       start: (server, port) => server.start(port),
       log: deps.log,
     })
+    // A non-null proxy is a real acquired ref. EADDRINUSE returns null *after*
+    // ensureGateway already rolled its own ref back, so null means "not held".
+    holdsRef = proxy !== null
   } catch (error) {
     // A bind failure other than EADDRINUSE must stay non-fatal, as it was before
     // the shared-owner refactor: log it and let the rest of setup (RPC/providers)
-    // proceed. ensureGateway already rolled back its own ref, so do not release.
+    // proceed. ensureGateway already rolled back its own ref — no release.
     const reason = String((error as Error)?.message ?? error)
     try {
       deps.log(`gateway bind failed; proxy unavailable (non-fatal): ${reason}`)
     } catch {
       // a throwing logger must never turn a non-fatal bind failure fatal
     }
-    return { proxy: null, dispose: async () => {} }
   }
 
   try {
     await deps.register()
   } catch (error) {
-    await deps.releaseGateway({ log: deps.log })
+    if (holdsRef) await deps.releaseGateway({ log: deps.log })
     throw error
   }
 
+  // Only an instance that actually acquired a ref may release it. Releasing
+  // from a null-proxy instance would decrement a *different* live holder and,
+  // after grace, close a server this instance never owned.
   return {
     proxy,
     dispose: async () => {
-      await deps.releaseGateway({ log: deps.log })
+      if (holdsRef) await deps.releaseGateway({ log: deps.log })
     },
   }
 }

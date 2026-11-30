@@ -496,23 +496,23 @@ export interface ProxyServer {
 }
 
 /**
- * Bind options for the listener. `reuseAddr` + `exclusive: false` let a bind
- * succeed on Windows when an orphaned socket still holds the fixed port; an
- * injected object overrides these defaults field by field.
+ * Bind options for the listener. An injected object overrides the defaults
+ * field by field. Only options Node/Bun actually recognize belong here.
  */
 export interface ListenOptions {
-  reuseAddr?: boolean
   exclusive?: boolean
 }
 
 /**
- * Bind options for the fixed local port. `exclusive:false` relaxes Windows
- * SO_EXCLUSIVEADDRUSE so a crashed predecessor's orphan socket can be rebound.
- * NOTE: never add `reusePort`. Under Bun, `reusePort` lets two processes bind the
- * same port and the kernel splits requests across them — with per-process token
- * stores that yields intermittent 401s. A guard test pins this invariant.
+ * Bind options for the fixed local port. `exclusive:false` is an explicit
+ * `server.listen` option (disables SO_EXCLUSIVEADDRUSE on Windows). A genuinely
+ * occupied/orphaned port is NOT recovered here — that is the EADDRINUSE probe's
+ * job in gateway-owner.ts. There is no `reuseAddr` server.listen option (it is
+ * silently ignored), so none is carried; `reusePort` must never be set because
+ * under Bun it lets two processes share the port and split requests across
+ * per-process token stores, causing intermittent 401s. A guard test pins this.
  */
-export const DEFAULT_LISTEN_OPTIONS: Required<ListenOptions> = { reuseAddr: true, exclusive: false }
+export const DEFAULT_LISTEN_OPTIONS: Required<ListenOptions> = { exclusive: false }
 
 export function createProxy(deps: {
   store: TokenStore
