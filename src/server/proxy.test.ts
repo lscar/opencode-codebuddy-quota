@@ -98,11 +98,12 @@ describe("handleRequest", () => {
     expect(healthBody()).toBe(res.chunks.join(""))
   })
 
-  it("never enables reusePort (would let two processes split requests and 401)", () => {
-    // Bun's reusePort lets two listeners share the port and the kernel splits
-    // requests across per-process token stores. Pin the invariant here.
+  it("uses only listen options Node/Bun actually recognize", () => {
+    // reusePort would let two processes split requests across token stores → 401.
+    // reuseAddr is NOT a server.listen option (silently ignored) — do not carry
+    // a field that implies Windows orphan-socket recovery it cannot deliver.
     expect(DEFAULT_LISTEN_OPTIONS).not.toHaveProperty("reusePort")
-    expect(DEFAULT_LISTEN_OPTIONS.reuseAddr).toBe(true)
+    expect(DEFAULT_LISTEN_OPTIONS).not.toHaveProperty("reuseAddr")
     expect(DEFAULT_LISTEN_OPTIONS.exclusive).toBe(false)
   })
 
@@ -935,6 +936,45 @@ describe("handleRequest", () => {
 })
 
 describe("createProxy listen options", () => {
+  it("removes the temporary error listener after a successful bind", async () => {
+    const proto = Server.prototype as unknown as {
+      once: (...args: any[]) => any
+      removeListener: (...args: any[]) => any
+      listen: (...args: any[]) => any
+    }
+    const origOnce = proto.once
+    const origRemove = proto.removeListener
+    const origListen = proto.listen
+    let removedError = false
+    proto.listen = function (...args: any[]) {
+      const callback = args[args.length - 1]
+      if (typeof callback === "function") callback()
+      return this
+    }
+    proto.once = function (event: string, ...rest: any[]) {
+      if (event === "error") {
+        return origOnce.call(this, event, ...rest)
+      }
+      return origOnce.call(this, event, ...rest)
+    }
+    proto.removeListener = function (event: string, ...rest: any[]) {
+      if (event === "error") removedError = true
+      return origRemove.call(this, event, ...rest)
+    }
+    try {
+      const store = createTokenStore({
+        load: () => ({ accounts: { cn: [], intl: [] }, activeId: { cn: null, intl: null }, selected: "cn" }),
+        persist: () => {},
+      })
+      await createProxy({ store }).start(47832)
+      expect(removedError).toBe(true) // temp reject listener was cleaned up
+    } finally {
+      proto.listen = origListen
+      proto.once = origOnce
+      proto.removeListener = origRemove
+    }
+  })
+
   it("uses hardened defaults and lets injected options override them", async () => {
     // Assert the exact object handed to server.listen without binding a real
     // socket: connectivity is covered by proxy.socket.test.ts, and sharing a
@@ -955,10 +995,10 @@ describe("createProxy listen options", () => {
         persist: () => {},
       })
       await createProxy({ store }).start(port)
-      expect(calls[0]?.[0]).toEqual({ port, host: "127.0.0.1", reuseAddr: true, exclusive: false })
+      expect(calls[0]?.[0]).toEqual({ port, host: "127.0.0.1", exclusive: false })
 
-      await createProxy({ store, listenOptions: { reuseAddr: false, exclusive: true } }).start(port)
-      expect(calls[1]?.[0]).toEqual({ port, host: "127.0.0.1", reuseAddr: false, exclusive: true })
+      await createProxy({ store, listenOptions: { exclusive: true } }).start(port)
+      expect(calls[1]?.[0]).toEqual({ port, host: "127.0.0.1", exclusive: true })
     } finally {
       proto.listen = original
     }

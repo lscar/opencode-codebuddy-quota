@@ -2,6 +2,7 @@ import { describe, expect, it } from "bun:test"
 import type { EnsureGatewayDeps, ReleaseGatewayDeps } from "./gateway-owner"
 import type { ProxyServer } from "./proxy"
 import { setupGateway, type SetupGatewayDeps } from "./gateway-setup"
+import { PROXY_PORT } from "../shared"
 
 interface Harness {
   deps: SetupGatewayDeps
@@ -55,9 +56,9 @@ describe("setupGateway (server wiring)", () => {
     expect(h.stats.register).toBe(1)
     expect(gw.proxy).toBe(h.proxy)
     expect(h.stats.release).toBe(0)
-    expect(h.ensureArgs[0].port).toBe(7688)
+    expect(h.ensureArgs[0].port).toBe(PROXY_PORT)
     // The injected start seam really starts the server handed to ensureGateway.
-    await h.ensureArgs[0].start(h.proxy, 7688)
+    await h.ensureArgs[0].start(h.proxy, PROXY_PORT)
     expect(h.stats.starts).toBe(1)
 
     await gw.dispose()
@@ -81,7 +82,10 @@ describe("setupGateway (server wiring)", () => {
     expect(h.stats.closes).toBe(0)
   })
 
-  it("(c) a null proxy (EADDRINUSE) still registers and stays releasable", async () => {
+  it("(c) a null proxy (EADDRINUSE) registers but its dispose releases nothing", async () => {
+    // ensureGateway already rolled back this instance's ref on EADDRINUSE, so it
+    // never held the server. Releasing here would decrement another instance's
+    // live ref and, after grace, close a server this instance does not own.
     const h = harness({ ensureGateway: async () => null })
 
     const gw = await setupGateway(h.deps)
@@ -90,11 +94,11 @@ describe("setupGateway (server wiring)", () => {
     expect(h.stats.register).toBe(1)
     expect(h.stats.release).toBe(0)
     await gw.dispose()
-    expect(h.stats.release).toBe(1)
+    expect(h.stats.release).toBe(0) // no-op: this instance never held a ref
     expect(h.stats.closes).toBe(0)
   })
 
-  it("(d) a non-EADDRINUSE ensure failure is non-fatal: logged, no register, null proxy", async () => {
+  it("(d) a non-EADDRINUSE bind failure is non-fatal AND still registers RPC", async () => {
     const boom = new Error("bind failed: EACCES")
     const logged: string[] = []
     const h = harness({
@@ -104,15 +108,26 @@ describe("setupGateway (server wiring)", () => {
       log: (s) => logged.push(s),
     })
 
-    // A failed bind must not abort plugin setup — the baseline only logged it.
+    // The baseline logged a failed bind then registered unconditionally: the
+    // login/config panel stayed usable even when only forwarding was down.
     const gw = await setupGateway(h.deps)
 
     expect(gw.proxy).toBe(null)
-    expect(h.stats.register).toBe(0)
-    expect(h.stats.release).toBe(0) // T2 already rolled back its own ref
+    expect(h.stats.register).toBe(1) // panel stays available
+    expect(h.stats.release).toBe(0) // ensureGateway rolled back its own ref
     expect(logged.some((line) => line.includes("EACCES"))).toBe(true)
-    // dispose after a failed setup must stay a no-op, not throw
     await gw.dispose()
+    expect(h.stats.release).toBe(0) // dispose is a no-op
+  })
+
+  it("(e) dispose is idempotent — repeated calls release at most once", async () => {
+    const h = harness() // normal path: real proxy, holds a ref
+    const gw = await setupGateway(h.deps)
     expect(h.stats.release).toBe(0)
+
+    await gw.dispose()
+    await gw.dispose()
+    await gw.dispose()
+    expect(h.stats.release).toBe(1) // exactly once, not three times
   })
 })

@@ -8,8 +8,9 @@ import {
   resetGatewayOwnerForTests,
 } from "./gateway-owner"
 import { healthBody, processNonce, type ProxyServer } from "./proxy"
+import { PROXY_PORT } from "../shared"
 
-const PORT = 7688
+const PORT = PROXY_PORT
 const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms))
 const noLog = () => {}
 
@@ -269,6 +270,31 @@ describe("gateway owner", () => {
     await sleep(50)
     expect(getGatewayRefCount()).toBe(0)
     expect(server.closes).toBe(1)
+    expect(liveState().server).toBe(null)
+  })
+
+  it("(i) a close failure is logged, not thrown, and the owner state is cleared", async () => {
+    const server = fakeServer()
+    server.close = async () => { throw new Error("close exploded") }
+    const logs: string[] = []
+    const { deps } = makeDeps(() => server, { log: (s) => logs.push(s) })
+    await ensureGateway(deps)
+
+    // No synchronous throw from release even though close will reject.
+    expect(() => releaseGateway({ log: (s) => logs.push(s), graceMs: 10 })).not.toThrow()
+    await sleep(40)
+    expect(logs.some((l) => l.includes("close exploded"))).toBe(true)
+    expect(liveState().server).toBe(null) // ownership dropped despite close failure
+
+    // A throwing logger must not turn the close rejection into an unhandled
+    // rejection either.
+    resetGatewayOwnerForTests()
+    const s2 = fakeServer()
+    s2.close = async () => { throw new Error("close exploded 2") }
+    const { deps: d2 } = makeDeps(() => s2)
+    await ensureGateway(d2)
+    expect(() => releaseGateway({ log: () => { throw new Error("logger down") }, graceMs: 10 })).not.toThrow()
+    await sleep(40)
     expect(liveState().server).toBe(null)
   })
 })
@@ -561,7 +587,7 @@ describe("gateway owner — EADDRINUSE probe", () => {
     expect(probeCalls).toBe(settled) // no ticks after release
   })
 
-  it("(i) recovery log states no ownership was taken (foreign /health responder)", async () => {
+  it("(i) probe-stop log is neutral: responder present, no rebind claimed", async () => {
     const logs: string[] = []
     const { deps } = makeDeps(() => fakeServer(), {
       start: async () => {
@@ -576,9 +602,84 @@ describe("gateway owner — EADDRINUSE probe", () => {
       expect(await ensureGateway(deps)).toBe(null)
       await sleep(40)
       expect(liveState().server).toBe(null) // still no ownership
-      // The log must not falsely claim the gateway was recovered/taken over.
-      expect(logs.some((line) => /recovered the port/i.test(line))).toBe(false)
-      expect(logs.some((line) => /no ownership|foreign|not taken/i.test(line))).toBe(true)
+      // The probe observes a responder; it never (re)binds. The log must be
+      // neutral — no false "foreign"/"recovered"/"no ownership taken" claim,
+      // and it must state that this process did not rebind.
+      expect(logs.some((line) => /recovered the port|foreign|no ownership|not taken/i.test(line))).toBe(false)
+      expect(logs.some((line) => /responder present.*no rebind/i.test(line))).toBe(true)
+    } finally {
+      resetGatewayOwnerForTests()
+    }
+  })
+
+  it("(k) a successful re-bind after EADDRINUSE clears the stale probe timer", async () => {
+    const server = fakeServer()
+    let shouldFail = true
+    const logs: string[] = []
+    const { deps } = makeDeps(() => server, {
+      start: async (s, port) => {
+        if (shouldFail) throw eaddrinuseError()
+        await s.start(port)
+      },
+      log: (s) => logs.push(s),
+      probe: async () => false,
+      probeMs: 100_000, // prevent auto ticks so the test is deterministic
+    })
+
+    try {
+      expect(await ensureGateway(deps)).toBe(null)
+      expect(liveState().probeTimer).not.toBe(null) // probe started on EADDRINUSE
+
+      // Port frees up; a later ensure binds successfully in this process.
+      shouldFail = false
+      expect(await ensureGateway(deps)).toBe(server)
+      expect(liveState().server).toBe(server)
+      expect(liveState().probeTimer).toBe(null) // stale probe must be torn down
+      await sleep(20)
+      expect(logs.some((l) => /foreign|no ownership|not taken/i.test(l))).toBe(false)
+    } finally {
+      resetGatewayOwnerForTests()
+    }
+  })
+
+  it("(l) a cold bind waits for an in-flight close instead of racing it into EADDRINUSE", async () => {
+    let resolveClose: () => void = () => {}
+    let closeStarted = false
+    const server = fakeServer()
+    // close stays pending until we resolve it: the port is not released yet
+    // (e.g. keep-alive sockets still draining).
+    server.close = async () => {
+      closeStarted = true
+      await new Promise<void>((resolve) => { resolveClose = resolve })
+    }
+    let portFree = false
+    const { deps } = makeDeps(() => server, {
+      start: async (s, port) => {
+        if (!portFree) throw eaddrinuseError()
+        await s.start(port)
+      },
+      probe: async () => false,
+      probeMs: 100_000,
+    })
+
+    try {
+      portFree = true
+      expect(await ensureGateway(deps)).toBe(server) // initial bind
+
+      portFree = false
+      releaseGateway({ log: noLog, graceMs: 5 })
+      await sleep(25) // grace elapses, close starts but stays pending
+      expect(closeStarted).toBe(true)
+      expect(liveState().server).toBe(null)
+      expect(liveState().closing).not.toBe(null)
+
+      // A new ensure arrives while the port is still closing. It must wait for
+      // the close to finish, then bind — not race ahead to EADDRINUSE/null.
+      const pending = ensureGateway(deps)
+      portFree = true
+      resolveClose()
+      expect(await pending).toBe(server) // reacquired, never a null proxy
+      expect(liveState().closing).toBe(null)
     } finally {
       resetGatewayOwnerForTests()
     }
