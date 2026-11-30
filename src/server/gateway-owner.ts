@@ -125,9 +125,14 @@ function startProbeLoop(state: GatewayOwnerState, deps: EnsureGatewayDeps): void
       if (!healthy) return
       clearInterval(timer)
       if (state.probeTimer === timer) state.probeTimer = null
-      safeLog(deps.log, "gateway probe recovered the port; stopping probe")
+      // A healthy /health responder only proves *some* gateway answers on the
+      // port; this process never bound it and holds no ownership. Say so, so a
+      // developer is not misled into thinking recovery/takeover succeeded.
+      safeLog(deps.log, "foreign gateway /health detected; probe stopped, no ownership taken")
     })()
   }, deps.probeMs ?? DEFAULT_PROBE_MS)
+  // Do not keep the process alive solely for the backstop probe.
+  timer.unref?.()
   state.probeTimer = timer
 }
 
@@ -201,7 +206,17 @@ export function releaseGateway(deps: ReleaseGatewayDeps): void {
   // invalidate an already-scheduled close timer and leak the port via a different
   // path. Only a real holder drop advances the generation.
   const hadHolder = state.refs > 0
-  if (!hadHolder) return
+  if (!hadHolder) {
+    // A null-proxy setup (EADDRINUSE) holds no ref but may have left a probe
+    // loop running. When the last instance disposes with no owned server, tear
+    // the probe down so it cannot outlive the plugin. Do not touch generation
+    // or any close timer — this release never represented a real holder.
+    if (state.refs === 0 && state.server === null && state.probeTimer !== null) {
+      clearInterval(state.probeTimer)
+      state.probeTimer = null
+    }
+    return
+  }
   state.generation++
   state.refs = Math.max(0, state.refs - 1)
   if (state.refs !== 0) return
