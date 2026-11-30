@@ -1,6 +1,6 @@
 {
   "name": "opencode-codebuddy-quota",
-  "version": "0.1.2",
+  "version": "0.1.3",
   "description": "OpenCode plugin: dual-site (CN/INTL) CodeBuddy providers with dynamic JWT and a quota capsule that switches sites",
   "type": "module",
   "license": "MIT",
