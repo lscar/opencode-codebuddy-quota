@@ -78,6 +78,21 @@ function fakeSource(opts: {
 }
 
 describe("RPC handler assembly", () => {
+  it("config returns the configured refreshMinutes", async () => {
+    const handlers = makeRpcHandlers({
+      store: fakeStore(),
+      source: fakeSource(),
+      log: () => {},
+      refreshMinutes: 7,
+    })
+    expect(await handlers.config()).toEqual({ refreshMinutes: 7 })
+  })
+
+  it("config defaults refreshMinutes to 10 when not configured", async () => {
+    const handlers = makeRpcHandlers({ store: fakeStore(), source: fakeSource(), log: () => {} })
+    expect(await handlers.config()).toEqual({ refreshMinutes: 10 })
+  })
+
   it("persists an explicitly requested site (B2 wiring)", async () => {
     let selected: Site | null = null as Site | null
     const store = fakeStore({ onSelect: (s) => { selected = s } })

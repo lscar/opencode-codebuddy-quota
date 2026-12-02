@@ -9,6 +9,7 @@ import { clearLocalEmbedderMemo, createLocalEmbedder, type LocalEmbedding } from
 import { resolveEmbeddingMode } from "./src/server/embedding-mode"
 import { setupGateway } from "./src/server/gateway-setup"
 import { ensureGateway, releaseGateway } from "./src/server/gateway-owner"
+import { registerThenGateway } from "./src/server/setup-order"
 import type { SiteAuth } from "./src/server/login"
 import { createDedupedLogger } from "./src/server/logger"
 import { buildModels } from "./src/server/model-info"
@@ -227,6 +228,7 @@ export default Plugin.define({
       store,
       source,
       log,
+      refreshMinutes: config.refresh_minutes,
       afterLogin: async (site) => importSite(site, await importDeps()),
     })
     // Local reverse proxy: providers point here; the proxy injects the current
@@ -235,25 +237,24 @@ export default Plugin.define({
     // listen gap. Port conflicts are logged by the owner and stay non-fatal.
     // The proxy's lazy fallback must target the configured id too, otherwise a
     // request would build a different model from the one prewarm verified.
-    let registration: { dispose(): void } | null = null
-    const gw = await setupGateway({
-      ensureGateway,
-      releaseGateway,
-      createServer: () =>
-        createProxy({
-          store, log, models, embeddingMode,
-          localEmbeddingModel: config.local_embedding_model,
+    const { registration, gw } = await registerThenGateway({
+      register: () => ctx.rpc.register(CodebuddyQuota, handlers),
+      setupGateway: (deps) =>
+        setupGateway({
+          ensureGateway,
+          releaseGateway,
+          createServer: () =>
+            createProxy({
+              store, log, models, embeddingMode,
+              localEmbeddingModel: config.local_embedding_model,
+            }),
+          ...deps,
+          log,
         }),
-      register: async () => {
-        const result = await ctx.rpc.register(CodebuddyQuota, handlers)
-        registration = result
-        return result
-      },
-      log,
     })
 
     return () => {
-      registration?.dispose()
+      void registration.dispose()
       // Only drop our reference; the owner closes the shared server after the
       // last holder is gone and its grace window has elapsed.
       void gw.dispose()

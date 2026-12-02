@@ -39,5 +39,6 @@
   "package_version": "2.0.90",
   "embedding_model": "bge-m3",
   "local_embedding_model": "",
-  "overwrite_config": false
+  "overwrite_config": false,
+  "refresh_minutes": 10
 }

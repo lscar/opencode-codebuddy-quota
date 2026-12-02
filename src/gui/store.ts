@@ -7,19 +7,31 @@ export interface QuotaClient {
   login?(input: { site: Site }): Promise<unknown>
 }
 
+/** Injectable clock/timers so the backoff state machine can be tested deterministically. */
+export interface Timers {
+  setInterval(fn: () => void, ms: number): unknown
+  clearInterval(id: unknown): void
+  setTimeout(fn: () => void, ms: number): unknown
+  clearTimeout(id: unknown): void
+}
+
 export interface QuotaStore {
   read(): Quota
   subscribe(listener: (q: Quota) => void): () => void
   refresh(options?: { force?: boolean; maxAgeMs?: number; site?: Site }): Promise<void>
   login(site: Site): Promise<boolean>
   start(): () => void
+  setRefreshMs(ms: number): void
 }
 
+export type ReadOutcome = { kind: "ok"; quota: Quota } | { kind: "failed"; quota: Quota }
+
 /** Background safety net only; the capsule refreshes on hover and the dialog on open. */
-const REFRESH_MS = 30 * 60_000
+export const DEFAULT_REFRESH_MS = 10 * 60_000
 /** Hover refreshes only when the reading is older than this, so mouse traffic cannot spam. */
 export const HOVER_MIN_AGE_MS = 60_000
 const STALE_AFTER_RESUME_MS = 2 * 60_000
+const MAX_RETRIES = 5
 
 const idle = (status: "error", error: string | null): Quota => ({
   status,
@@ -43,41 +55,61 @@ const idle = (status: "error", error: string | null): Quota => ({
 })
 
 /**
- * One read of the quota over the plugin RPC.
+ * One read of the quota over the plugin RPC. `getClient` is a function because
+ * the client changes when the server restarts and can itself throw — evaluating
+ * it inside the try keeps that failure in the outcome instead of escaping.
  *
- * Both a rejection (`RPC is unavailable`, the server restarting) and an explicit
- * `ok: false` mean "no answer", but they keep the previous numbers differently:
- * a rejection keeps them and marks them stale, because the quota itself is
- * probably fine; `ok: false` is the server saying it has nothing, so the old
- * numbers are dropped rather than dressed up as merely stale.
+ * `ok:false` normally drops the fallback (quota.ts), but here the previous
+ * numbers are deliberately restored when available: during GUI retries the user
+ * should keep seeing the numbers already on screen rather than `--`.
  */
 export async function readQuota(opts: {
-  client: QuotaClient
+  getClient: () => QuotaClient
   fallback?: Quota | null
   now?: number
   site?: Site
-}): Promise<Quota> {
+}): Promise<ReadOutcome> {
   const now = opts.now ?? Date.now()
   let body: unknown
   try {
-    body = await opts.client.read(opts.site ? { site: opts.site } : {})
+    body = await opts.getClient().read(opts.site ? { site: opts.site } : {})
   } catch (error) {
     const message = String((error as Error)?.message ?? error)
-    return opts.fallback
-      ? { ...opts.fallback, status: "stale", error: message }
-      : idle("error", message)
+    const quota = opts.fallback
+      ? { ...opts.fallback, status: "stale" as const, error: message }
+      : { ...idle("error", message), site: opts.site ?? "cn" }
+    return { kind: "failed", quota }
   }
-  // An explicit "unavailable" must never be dressed up as a stale number, so
-  // the fallback is deliberately not offered here.
-  return normalizeQuota(body, { now })
+  const normalized = normalizeQuota(body, { now })
+  // normalizeQuota's empty() hardcodes site "cn"; on a failed read there is no
+  // payload to carry the site, so keep the site the user actually requested.
+  const withSite = (q: Quota): Quota =>
+    opts.site && q.remaining === null ? { ...q, site: opts.site } : q
+  if (normalized.status === "stale" || normalized.status === "error") {
+    // Restore the fallback only for the explicit `ok:false` case (payload said
+    // unavailable). A stale reading already carries the numbers we want.
+    const quota =
+      normalized.status === "error" && opts.fallback && opts.fallback.remaining !== null
+        ? { ...opts.fallback, status: "stale" as const, error: normalized.error }
+        : withSite(normalized)
+    return { kind: "failed", quota }
+  }
+  return { kind: "ok", quota: normalized }
 }
 
-export function createQuotaStore(client: () => QuotaClient): QuotaStore {
-  let current: Quota = normalizeQuota(null, { now: Date.now() })
-  let lastAttempt = 0
-  let inflight: Promise<void> | null = null
-  let pendingSite: Site | null = null
+export function createQuotaStore(
+  client: () => QuotaClient,
+  timers: Timers = globalThis,
+  now: () => number = Date.now,
+): QuotaStore {
+  let current: Quota = normalizeQuota(null, { now: now() })
+  let refreshMs = DEFAULT_REFRESH_MS
+  let timerId: unknown = null
   let started = false
+  let lastSuccessAt = 0
+  let lastAttempt = 0
+  let inflight: { site?: Site; promise: Promise<ReadOutcome> } | null = null
+  const retry = { tries: 0, timer: null as unknown | null, cancelled: false }
   const listeners = new Set<(q: Quota) => void>()
 
   const emit = (next: Quota) => {
@@ -85,76 +117,112 @@ export function createQuotaStore(client: () => QuotaClient): QuotaStore {
     for (const listener of listeners) listener(next)
   }
 
-  /**
-   * `force` skips every GUI-side age check (the dialog's refresh button); the
-   * server's own 30-second cache still applies behind it.
-   * `maxAgeMs` refreshes only when the last attempt is older than that, which is
-   * how hover keeps working without spamming on every pointer move.
-   */
-  const refresh = async (options: { force?: boolean; maxAgeMs?: number; site?: Site } = {}) => {
-    // One request at a time: without this, a forced refresh racing a hover refresh
-    // can land out of order and let the older reading win.
-    if (inflight) {
-      // Compare against the IN-FLIGHT site, not current.site (which is the last
-      // emitted one and is frozen while a read runs). Last explicit request wins.
-      if (options.site) pendingSite = options.site
-      return inflight
+  function clearRetry() {
+    timers.clearTimeout(retry.timer)
+    retry.timer = null
+    retry.tries = 0
+    lastSuccessAt = now()
+  }
+
+  function onOutcome(o: ReadOutcome) {
+    if (o.kind === "ok") clearRetry()
+    else scheduleRetry()
+    // Emit unless explicitly cleaned up. Unit callers refresh() without start(),
+    // and gating emission on `started` froze their reading at the initial value.
+    if (!retry.cancelled) emit(o.quota)
+  }
+
+  function scheduleRetry() {
+    // start() is the only entry to background scheduling: an unstarted store
+    // must not leave pending timers behind (e.g. failed tests).
+    if (retry.cancelled || !started) return
+    if (retry.timer !== null) return
+    if (retry.tries >= MAX_RETRIES) {
+      retry.tries = 0
+      return
     }
-    const now = Date.now()
-    const maxAge = options.force ? 0 : (options.maxAgeMs ?? REFRESH_MS)
-    if (now - lastAttempt < maxAge) return
-    lastAttempt = now
+    const delay = 5_000 * 2 ** retry.tries
+    retry.tries++
+    retry.timer = timers.setTimeout(() => {
+      retry.timer = null
+      // A hover may slip into runOnce() as a reuser while this window is open;
+      // that is harmless — reusers never start a new request or advance tries.
+      if (!retry.cancelled) void runOnce()
+    }, delay)
+  }
 
-    inflight = (async () => {
-      try {
-        // Only a reading that actually carried data is worth falling back to.
-        const usable = current.remaining !== null ? current : null
-        let next: Quota
-        try {
-          // Read the client per request: it changes when the server restarts.
-          next = await readQuota({ client: client(), fallback: usable, site: options.site })
-        } catch (error) {
-          // `client()` itself can throw when the server client is unavailable,
-          // which is the same situation as a rejected RPC call.
-          const message = String((error as Error)?.message ?? error)
-          next = usable ? { ...usable, status: "stale", error: message } : idle("error", message)
-        }
-        emit(next)
-      } finally {
-        inflight = null
-        const queued = pendingSite
-        pendingSite = null
-        // Re-run only if the last request was for a different site than the one
-        // that just completed; otherwise it is already served.
-        if (queued && queued !== current.site) void refresh({ force: true, site: queued })
+  async function runOnce(site?: Site): Promise<ReadOutcome> {
+    if (inflight) {
+      if (inflight.site !== site) {
+        await inflight.promise
+        return runOnce(site)
       }
-    })()
+      const o = await inflight.promise
+      if (o.kind === "ok") clearRetry()
+      return o
+    }
+    // Only fall back to numbers belonging to the requested site — otherwise a
+  // failed intl read would display cn's balance and reroute later hovers to cn.
+  const fallback =
+    current.remaining !== null && (site === undefined || current.site === site) ? current : null
+    const entry: { site?: Site; promise: Promise<ReadOutcome> } = {
+      site,
+      promise: Promise.resolve() as never,
+    }
+    entry.promise = readQuota({ getClient: client, fallback, now: now(), site })
+    inflight = entry
+    try {
+      const o = await entry.promise
+      onOutcome(o)
+      return o
+    } finally {
+      inflight = null
+    }
+  }
 
-    return inflight
+  const refresh = async (options: { force?: boolean; maxAgeMs?: number; site?: Site } = {}) => {
+    if (options.force) {
+      // A manual refresh (dialog button) is allowed during backoff and ends it early.
+    } else if (retry.timer !== null) {
+      return
+    } else if (now() - lastSuccessAt < (options.maxAgeMs ?? refreshMs)) {
+      return
+    }
+    lastAttempt = now()
+    await runOnce(options.site)
+  }
+
+  const hasDocument = typeof globalThis.document !== "undefined"
+  const tick = () => {
+    if (hasDocument && globalThis.document.hidden) return
+    void refresh()
+  }
+  const onVisible = () => {
+    if (globalThis.document.hidden) return
+    if (now() - lastAttempt >= STALE_AFTER_RESUME_MS) void refresh()
   }
 
   const start = () => {
     if (started) return () => {}
     started = true
-    const hasDocument = typeof globalThis.document !== "undefined"
-    const tick = () => {
-      // A hidden window must not poll; on return, refresh only if the data aged.
-      if (hasDocument && globalThis.document.hidden) return
-      void refresh()
-    }
-    const onVisible = () => {
-      if (globalThis.document.hidden) return
-      if (Date.now() - lastAttempt >= STALE_AFTER_RESUME_MS) void refresh()
-    }
-    const timer = setInterval(tick, REFRESH_MS)
+    retry.cancelled = false
+    timerId = timers.setInterval(tick, refreshMs)
     if (hasDocument) globalThis.document.addEventListener("visibilitychange", onVisible)
-    // The one place the capsule gets its first number without any interaction.
     void refresh({ force: true })
     return () => {
-      clearInterval(timer)
+      retry.cancelled = true
+      timers.clearTimeout(retry.timer)
+      timers.clearInterval(timerId)
       if (hasDocument) globalThis.document.removeEventListener("visibilitychange", onVisible)
       started = false
     }
+  }
+
+  const setRefreshMs = (ms: number) => {
+    refreshMs = ms
+    if (!started) return
+    timers.clearInterval(timerId)
+    timerId = timers.setInterval(tick, refreshMs)
   }
 
   return {
@@ -177,5 +245,6 @@ export function createQuotaStore(client: () => QuotaClient): QuotaStore {
       }
     },
     start,
+    setRefreshMs,
   }
 }

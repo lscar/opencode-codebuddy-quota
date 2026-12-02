@@ -39,6 +39,11 @@ export interface QuotaConfig {
    * default: user edits win over later plugin updates.
    */
   overwrite_config: boolean
+  /**
+   * Minutes between background quota refreshes. Shorter keeps the capsule
+   * fresher but polls more; bounded to a sane 1..30 range.
+   */
+  refresh_minutes: number
 }
 
 /**
@@ -106,6 +111,7 @@ export const DEFAULT_CONFIG: QuotaConfig = {
   embedding_model: "bge-m3",
   local_embedding_model: "",
   overwrite_config: false,
+  refresh_minutes: 10,
 }
 
 export const CONFIG_FILE_NAME = "codebuddy-quota.json"
@@ -301,6 +307,13 @@ function optionalString(value: unknown): string | undefined {
   return typeof value === "string" ? value : undefined
 }
 
+/** Only an integer in 1..30 is accepted; everything else keeps the default. */
+function refreshMinutes(value: unknown): number | undefined {
+  return typeof value === "number" && Number.isInteger(value) && value >= 1 && value <= 30
+    ? value
+    : undefined
+}
+
 export interface LoadConfigDeps {
   configPath?: string
   readFile?: (path: string) => string
@@ -340,5 +353,6 @@ export function loadConfig(deps: LoadConfigDeps = {}): QuotaConfig {
     local_embedding_model:
       optionalString(parsed.local_embedding_model) ?? DEFAULT_CONFIG.local_embedding_model,
     overwrite_config: overwrite ?? DEFAULT_CONFIG.overwrite_config,
+    refresh_minutes: refreshMinutes(parsed.refresh_minutes) ?? DEFAULT_CONFIG.refresh_minutes,
   }
 }

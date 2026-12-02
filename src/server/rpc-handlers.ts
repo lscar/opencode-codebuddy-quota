@@ -11,6 +11,7 @@ import { toWireReading, type WireReading } from "./wire"
 export interface RpcHandlers {
   read(input: unknown, context: { signal: AbortSignal }): Promise<WireReading>
   login(input: unknown): Promise<{ ok: boolean; error: string | null }>
+  config(): Promise<{ refreshMinutes: number }>
 }
 
 export interface HandlerDeps {
@@ -26,6 +27,8 @@ export interface HandlerDeps {
    * can re-import its provider models. A failure here never fails the login.
    */
   afterLogin?: (site: Site) => Promise<void>
+  /** Background refresh interval in minutes; optional so existing callers need not set it. */
+  refreshMinutes?: number
 }
 
 /**
@@ -54,6 +57,9 @@ export function makeRpcHandlers(deps: HandlerDeps): RpcHandlers {
       // stale "needs login" tag next to freshly returned numbers.
       const state = deps.store.all()
       return toWireReading(reading, { site, sites: siteInfo(state, (s) => deps.store.refreshFailed(s)).sites })
+    },
+    async config() {
+      return { refreshMinutes: deps.refreshMinutes ?? 10 }
     },
     async login(input) {
       const site = (input as { site: Site }).site

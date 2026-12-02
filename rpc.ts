@@ -87,6 +87,15 @@ export const CodebuddyQuota = Rpc.define({
         additionalProperties: false,
       },
     },
+    config: {
+      input: { type: "object", additionalProperties: false },
+      output: {
+        type: "object",
+        properties: { refreshMinutes: { type: "number" } },
+        required: ["refreshMinutes"],
+        additionalProperties: false,
+      },
+    },
   },
   events: {},
 })

@@ -21,44 +21,49 @@ const client = (impl: (input?: { site?: "cn" | "intl" }) => Promise<unknown>, lo
 
 describe("readQuota", () => {
   it("maps a healthy answer to ok", async () => {
-    const q = await readQuota({ client: client(async () => okBody) })
-    expect(q.status).toBe("ok")
-    expect(q.remaining).toBe(6245.56)
+    const o = await readQuota({ getClient: () => client(async () => okBody) })
+    expect(o.kind).toBe("ok")
+    expect(o.quota.status).toBe("ok")
+    expect(o.quota.remaining).toBe(6245.56)
   })
 
   it("maps stale:true to stale and keeps the numbers", async () => {
-    const q = await readQuota({ client: client(async () => ({ ...okBody, stale: true, error: "upstream HTTP 500" })) })
-    expect(q.status).toBe("stale")
-    expect(q.error).toBe("upstream HTTP 500")
+    const o = await readQuota({ getClient: () => client(async () => ({ ...okBody, stale: true, error: "upstream HTTP 500" })) })
+    expect(o.kind).toBe("failed")
+    expect(o.quota.status).toBe("stale")
+    expect(o.quota.error).toBe("upstream HTTP 500")
   })
 
   it("maps ok:false to error", async () => {
-    const q = await readQuota({ client: client(async () => ({ ok: false, stale: true, error: "no key" })) })
-    expect(q.status).toBe("error")
-    expect(q.error).toBe("no key")
-    expect(q.remaining).toBeNull()
+    const o = await readQuota({ getClient: () => client(async () => ({ ok: false, stale: true, error: "no key" })) })
+    expect(o.kind).toBe("failed")
+    expect(o.quota.status).toBe("error")
+    expect(o.quota.error).toBe("no key")
+    expect(o.quota.remaining).toBeNull()
   })
 
-  it("maps a rejected RPC call to error instead of throwing", async () => {
-    const q = await readQuota({
-      client: client(async () => {
+  it("maps a rejected RPC call to failed instead of throwing", async () => {
+    const o = await readQuota({
+      getClient: () => client(async () => {
         throw new Error("RPC is unavailable: codebuddy-quota")
       }),
     })
-    expect(q.status).toBe("error")
-    expect(q.error).toContain("RPC is unavailable")
+    expect(o.kind).toBe("failed")
+    expect(o.quota.status).toBe("error")
+    expect(o.quota.error).toContain("RPC is unavailable")
   })
 
   it("keeps the previous numbers when the RPC rejects and a fallback exists", async () => {
-    const good = await readQuota({ client: client(async () => okBody) })
-    const q = await readQuota({
-      client: client(async () => {
+    const good = (await readQuota({ getClient: () => client(async () => okBody) })).quota
+    const o = await readQuota({
+      getClient: () => client(async () => {
         throw new Error("boom")
       }),
       fallback: good,
     })
-    expect(q.status).toBe("stale")
-    expect(q.remaining).toBe(6245.56)
+    expect(o.kind).toBe("failed")
+    expect(o.quota.status).toBe("stale")
+    expect(o.quota.remaining).toBe(6245.56)
   })
 })
 

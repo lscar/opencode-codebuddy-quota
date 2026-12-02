@@ -4,8 +4,26 @@ import { CodebuddyQuota } from "./rpc"
 describe("CodebuddyQuota contract", () => {
   it("registers under the v2 plugin id with read + login methods", () => {
     expect(CodebuddyQuota.id).toBe("codebuddy-quota")
-    expect(Object.keys(CodebuddyQuota.methods)).toEqual(["read", "login"])
+    expect(Object.keys(CodebuddyQuota.methods)).toEqual(["read", "login", "config"])
   })
+
+  it("config has no input keys and returns a required refreshMinutes number", () => {
+    const config = CodebuddyQuota.methods.config as unknown as {
+      input: { properties: Record<string, unknown>; additionalProperties: boolean }
+      output: {
+        properties: Record<string, unknown>
+        required: string[]
+        additionalProperties: boolean
+      }
+    }
+    // A minimal object schema may omit `properties` entirely; either way no input keys.
+    expect(Object.keys(config.input.properties ?? {})).toEqual([])
+    expect(config.input.additionalProperties).toBe(false)
+    expect(config.output.additionalProperties).toBe(false)
+    expect(config.output.required).toEqual(["refreshMinutes"])
+    expect(Object.keys(config.output.properties)).toEqual(["refreshMinutes"])
+  })
+
 
   it("read input accepts an optional site and rejects other keys", () => {
     const input = CodebuddyQuota.methods.read.input as {

@@ -21,6 +21,22 @@ export default Plugin.define({
     onCleanup(store.subscribe(setQuota))
     onCleanup(store.start())
 
+    // The interval is configurable on the server; start() already armed the
+    // default 10-minute timer, so a successful config read just rebuilds it.
+    // config() is fire-and-forget: setup() must stay synchronous (no thenable
+    // return), and a failure here keeps the default rather than retrying.
+    void ctx.client.rpc(CodebuddyQuota).config({})
+      .then((r) => {
+        const { refreshMinutes } = r as { refreshMinutes?: number }
+        // Do not trust the RPC: match the server's 1..30 integer rule so a NaN
+        // or 0 can never turn setInterval into a 0ms hot loop.
+        if (typeof refreshMinutes === "number" && Number.isInteger(refreshMinutes)
+            && refreshMinutes >= 1 && refreshMinutes <= 30) {
+          store.setRefreshMs(refreshMinutes * 60_000)
+        }
+      })
+      .catch(() => { /* startup race: keep the default 10 minutes */ })
+
     const openDetails = () => {
       // Refreshing here as well as on the dialog's mount would fire two requests
       // for one click, so the dialog owns that refresh.

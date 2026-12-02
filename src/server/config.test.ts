@@ -56,6 +56,18 @@ describe("loadConfig", () => {
     expect(c.excluded_models).toEqual(DEFAULT_CONFIG.excluded_models)
   })
 
+  it("reads refresh_minutes as an integer within 1..30, defaulting to 10 otherwise", () => {
+    for (const [value, expected] of [[10, 10], [1, 1], [30, 30]] as const) {
+      const c = loadConfig({ readFile: () => JSON.stringify({ refresh_minutes: value }) })
+      expect(c.refresh_minutes).toBe(expected)
+    }
+    for (const bad of [0, 31, -1, 1.5, "10", null]) {
+      const c = loadConfig({ readFile: () => JSON.stringify({ refresh_minutes: bad }) })
+      expect(c.refresh_minutes).toBe(10)
+    }
+    expect(loadConfig({ readFile: () => "{}" }).refresh_minutes).toBe(10)
+  })
+
   it("reads package_version, falling back to the shipped pin", () => {
     expect(loadConfig({ readFile: () => { throw new Error("ENOENT") } }).package_version).toBe(
       DEFAULT_CONFIG.package_version,
