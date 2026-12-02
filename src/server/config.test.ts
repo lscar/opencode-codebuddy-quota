@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs"
 import { join } from "node:path"
 import { buildModels } from "./model-info"
 import type { ModelsDevCatalog } from "./pricing"
-import { configDir, configPath, DEFAULT_CONFIG, loadConfig, opencodeConfigPath } from "./config"
+import { configDir, configPath, DEFAULT_CONFIG, ensureConfigFile, loadConfig, opencodeConfigPath, pluginVersion } from "./config"
 import { DEFAULT_PACKAGE_VERSION } from "./package-spec"
 
 describe("loadConfig", () => {
@@ -96,6 +96,13 @@ describe("loadConfig", () => {
     expect(c.excluded_models).toEqual(["hy3"])
   })
 
+  it("reads overwrite_config only as a boolean", () => {
+    expect(loadConfig({ readFile: () => JSON.stringify({ overwrite_config: true }) }).overwrite_config).toBe(true)
+    for (const bad of ["true", 1, null, {}]) {
+      expect(loadConfig({ readFile: () => JSON.stringify({ overwrite_config: bad }) }).overwrite_config).toBe(false)
+    }
+  })
+
   it("maps every resolvable intl cli id (4 routing aliases intentionally absent)", () => {
     // 26 cli ids − 4 virtual aliases = 22 resolvable; hy3 is globally excluded,
     // leaving 21 offered. Assert the exact mapping id set so a future omission
@@ -147,8 +154,20 @@ describe("loadConfig", () => {
       modelsDev: catalog,
       log: () => {},
     })
-    expect(built).toHaveLength(21)
-    expect(built.every((m) => m.cost.length > 0)).toBe(true)
+
+    // Every non-excluded id is offered; unmapped ones are starred and unpriced.
+    const offered = new Set(built.map((m) => m.id))
+    for (const id of cliIds) {
+      expect(offered.has(id)).toBe(!DEFAULT_CONFIG.excluded_models.includes(id))
+    }
+    const mapped = built.filter((m) => Object.hasOwn(DEFAULT_CONFIG.models, m.id))
+    expect(mapped).toHaveLength(21)
+    expect(mapped.every((m) => m.cost.length > 0)).toBe(true)
+    for (const m of built) {
+      const isMapped = Object.hasOwn(DEFAULT_CONFIG.models, m.id)
+      expect(m.name.endsWith("*")).toBe(!isMapped)
+      if (!isMapped) expect(m.cost).toEqual([])
+    }
   })
 
   it("ships a mapping that points every default model at its vendor", () => {
@@ -163,8 +182,8 @@ describe("loadConfig", () => {
     })
     expect(DEFAULT_CONFIG.models.hy4std).toEqual({ provider: "tencent-tokenhub", model: "hy4" })
     // Two Hy4 flash ids: a free one the server bills at x0.00 and a paid one.
-    expect(DEFAULT_CONFIG.models["hy4flash-free"]).toEqual({ provider: "tencent-tokenhub", model: "hy4" })
-    expect(DEFAULT_CONFIG.models.hy4flash).toEqual({ provider: "tencent-tokenhub", model: "hy4" })
+    expect(DEFAULT_CONFIG.models["hy4flash-free"]).toEqual({ provider: "tencent-tokenhub", model: "hy4-flash" })
+    expect(DEFAULT_CONFIG.models.hy4flash).toEqual({ provider: "tencent-tokenhub", model: "hy4-flash" })
     // Mapped so the mapping stays complete, held back by excluded_models.
     expect(DEFAULT_CONFIG.models.hy3).toBeDefined()
     // Space-Bunny is the same model as minimax-m3.1-flash under another id.
@@ -201,7 +220,7 @@ describe("loadConfig", () => {
   })
 
   it("maps the remaining GPT ids to openai with exact ids", () => {
-    // models.dev v3 carries all these ids under openai; use the official vendor.
+    // models.dev carries all these ids under openai; use the official vendor.
     for (const id of [
       "gpt-6-sol", "gpt-6-luna", "gpt-5.6-sol", "gpt-5.6-terra",
       "gpt-6.1-sol", "gpt-6-astra", "gpt-5.6-luna",
@@ -209,6 +228,10 @@ describe("loadConfig", () => {
       expect(DEFAULT_CONFIG.models[id].provider).toBe("openai")
       expect(DEFAULT_CONFIG.models[id].model).toBe(id)
     }
+  })
+
+  it("maps step-5 to stepfun's own entry", () => {
+    expect(DEFAULT_CONFIG.models["step-5"]).toEqual({ provider: "stepfun", model: "step-5" })
   })
 
   it("uses moonshotai for all kimi models", () => {
@@ -249,6 +272,129 @@ describe("configDir", () => {
 
   it("puts the plugin config beside it", () => {
     expect(configPath("/home/u")).toBe(join(configDir(undefined, "/home/u"), "codebuddy-quota.json"))
+  })
+})
+
+describe("ensureConfigFile", () => {
+  const path = "/cfg/codebuddy-quota.json"
+
+  it("writes the defaults beside opencode.json(c) when the file is missing", () => {
+    const writes = new Map<string, string>()
+    const mkdirs: string[] = []
+    const result = ensureConfigFile({
+      configPath: path,
+      exists: () => false,
+      mkdir: (dir) => { mkdirs.push(dir) },
+      writeFile: (p, content) => { writes.set(p, content) },
+    })
+    expect(result).toEqual({ path, created: true, upgraded: false })
+    expect(mkdirs).toEqual(["/cfg"])
+    const written = JSON.parse(writes.get(path)!)
+    expect(written.plugin_version).toBe(pluginVersion())
+    const { plugin_version: _marker, ...defaults } = written
+    expect(defaults).toEqual(DEFAULT_CONFIG)
+    expect(written.overwrite_config).toBe(false)
+  })
+
+  it("never overwrites a file that has not opted in", () => {
+    let wrote = false
+    const result = ensureConfigFile({
+      configPath: path,
+      exists: () => true,
+      readFile: () => JSON.stringify({ models: { "glm-9.9": { provider: "zhipuai", model: "glm-9.9" } } }),
+      mkdir: () => {},
+      writeFile: () => { wrote = true },
+    })
+    expect(result).toEqual({ path, created: false, upgraded: false })
+    expect(wrote).toBe(false)
+  })
+
+  it("rewrites an opted-in file whose plugin version is behind, keeping the opt-in", () => {
+    const writes: string[] = []
+    const backups: string[] = []
+    const result = ensureConfigFile({
+      configPath: path,
+      exists: () => true,
+      readFile: () => JSON.stringify({ overwrite_config: true, plugin_version: "0.0.1", models: {} }),
+      backup: (_p, old) => { backups.push(old) },
+      writeFile: (_p, content) => { writes.push(content) },
+    })
+    expect(result).toEqual({ path, created: false, upgraded: true })
+    expect(backups).toHaveLength(1)
+    const written = JSON.parse(writes[0])
+    expect(written.plugin_version).toBe(pluginVersion())
+    const { plugin_version: _marker, ...defaults } = written
+    expect(defaults).toEqual({ ...DEFAULT_CONFIG, overwrite_config: true })
+  })
+
+  it("leaves an opted-in file alone when its plugin version is current or newer", () => {
+    for (const version of [pluginVersion(), "99.0.0"]) {
+      let wrote = false
+      const result = ensureConfigFile({
+        configPath: path,
+        exists: () => true,
+        readFile: () => JSON.stringify({ overwrite_config: true, plugin_version: version }),
+        backup: () => {},
+        writeFile: () => { wrote = true },
+      })
+      expect(result).toEqual({ path, created: false, upgraded: false })
+      expect(wrote).toBe(false)
+    }
+  })
+
+  it("compares only numeric version segments, ignoring pre-release and build metadata", () => {
+    const current = pluginVersion() // 0.1.3 at the time of writing
+    const expectUpgrade = (candidate: string) => {
+      let wrote = false
+      ensureConfigFile({
+        configPath: path,
+        exists: () => true,
+        readFile: () => JSON.stringify({ overwrite_config: true, plugin_version: candidate }),
+        backup: () => {},
+        writeFile: () => { wrote = true },
+      })
+      return wrote
+    }
+    // Numeric order, including two-digit patch segments.
+    expect(expectUpgrade("0.1.2")).toBe(true)
+    expect(expectUpgrade(current)).toBe(false)
+    expect(expectUpgrade("9.9.9")).toBe(false)
+    // Pre-release/build metadata is ignored: an rc equals its final.
+    expect(expectUpgrade(`${current}-rc.1`)).toBe(false)
+    expect(expectUpgrade(`${current}+build.1`)).toBe(false)
+    const [major, minor, patch] = current.split(".").map(Number)
+    expect(expectUpgrade(`${major}.${minor}.${patch - 1}-rc.1`)).toBe(true)
+  })
+
+  it("treats a missing or malformed plugin version as behind for an opted-in file", () => {
+    for (const version of [undefined, "abc", 2]) {
+      let wrote = false
+      const result = ensureConfigFile({
+        configPath: path,
+        exists: () => true,
+        readFile: () => JSON.stringify({ overwrite_config: true, plugin_version: version }),
+        backup: () => {},
+        writeFile: () => { wrote = true },
+      })
+      expect(result).toEqual({ path, created: false, upgraded: true })
+      expect(wrote).toBe(true)
+    }
+  })
+
+  it("leaves an unparseable file untouched", () => {
+    let wrote = false
+    const result = ensureConfigFile({
+      configPath: path,
+      exists: () => true,
+      readFile: () => "{ not json",
+      writeFile: () => { wrote = true },
+    })
+    expect(result).toEqual({ path, created: false, upgraded: false })
+    expect(wrote).toBe(false)
+  })
+
+  it("defaults to the opencode config directory", () => {
+    expect(ensureConfigFile({ exists: () => true, readFile: () => "{}" }).path).toBe(configPath())
   })
 })
 

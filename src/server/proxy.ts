@@ -4,6 +4,7 @@ import { createLocalEmbedder, isLocalModel, routeEmbedding, type LocalEmbedding 
 import { apiHeaders, channelHeaders } from "./headers"
 import { SITE_ENDPOINTS } from "./login"
 import type { ModelsListResponse } from "./models-endpoint"
+import { isJsonContentType, normalizeUpstreamError } from "./openai-error"
 import { collectSse, collectSseFromStream, toChatCompletion } from "./stream-collect"
 import type { TokenStore } from "./token-store"
 
@@ -438,7 +439,8 @@ export async function handleRequest(
   }
 
   // Plain OpenAI clients expect a single JSON object. Upstream errors are never
-  // aggregated — they pass through unchanged so error bodies stay intact.
+  // aggregated; a chat error that is a JSON envelope gets normalized below so
+  // clients can read the real reason instead of the HTTP status phrase.
   const isAggregate = !wantsStream && upstream.ok && isChat
   if (isAggregate) {
     // Aggregate through a reader rather than `text()`: a client that walks away
@@ -471,6 +473,28 @@ export async function handleRequest(
     deps.log?.(
       `upstream ${upstream.status}: the shared gateway may hold a stale credential from the first plugin instance; restart OpenCode or re-login to refresh it`,
     )
+  }
+
+  // Side effect only for chat errors: the AI SDK derives `error.message` from an
+  // OpenAI-shaped body and falls back to the status phrase otherwise, which hides
+  // the upstream reason ("Too Many Requests"). Keep the status so the client's
+  // classification and backoff stay unchanged; only the body is rewritten.
+  if (isChat && !upstream.ok && isJsonContentType(upstream.headers.get("content-type"))) {
+    const text = await upstream.text()
+    if (deps.signal?.aborted) return
+    const normalized = normalizeUpstreamError(upstream.status, upstream.headers.get("content-type"), text)
+    // Copy first so retry-after and other hints survive, then override the type:
+    // headers must be set before status(), which is where Node emits the head.
+    copyHeaders(upstream.headers, res)
+    if (normalized !== null) {
+      res.setHeader("Content-Type", "application/json; charset=utf-8")
+      res.status(upstream.status)
+      res.end(normalized)
+      return
+    }
+    res.status(upstream.status)
+    res.end(text)
+    return
   }
 
   copyHeaders(upstream.headers, res)

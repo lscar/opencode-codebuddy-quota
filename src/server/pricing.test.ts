@@ -83,8 +83,8 @@ describe("explicit mappings", () => {
     expect(c.cache.read).toBeCloseTo(0.003, 6)
   })
 
-  it("falls back to zero when cache.write is an object-shaped tier price (models.dev v3)", () => {
-    // Real v3 catalog: moonshotai/kimi-k3 has cache.write = {"5m":3,"1h":6}.
+  it("falls back to zero when cache.write is an object-shaped tier price (models.dev)", () => {
+    // Real catalog: moonshotai/kimi-k3 has cache.write = {"5m":3,"1h":6}.
     // A non-number must never be serialised into the provider's cost.cache.write.
     const tiered = {
       moonshotai: {

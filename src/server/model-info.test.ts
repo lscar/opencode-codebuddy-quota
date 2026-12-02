@@ -20,20 +20,59 @@ const catalog = [
 const run = () => buildModels({ catalog, config: DEFAULT_CONFIG, modelsDev: null, log: () => {} })
 
 describe("buildModels", () => {
-  it("drops excluded models entirely", () => {
+  it("drops excluded models entirely, even when unmapped", () => {
     const ids = run().map((m) => m.id)
     expect(ids).not.toContain("space-bunny")
     expect(ids).not.toContain("hy3")
   })
 
-  it("drops a model that has no mapping, and says why", () => {
+  it("offers a model that has no mapping, starred, and says why", () => {
     const logged: string[] = []
     const built = buildModels({
       catalog: [model("brand-new-model", "Brand New", 0.5), model("glm-5.3-flash", "GLM-5.3-Flash", 0.08)],
       config: DEFAULT_CONFIG, modelsDev: null, log: (s) => logged.push(s),
     })
-    expect(built.map((m) => m.id)).toEqual(["glm-5.3-flash"])
+    expect(built.map((m) => m.id)).toEqual(["brand-new-model", "glm-5.3-flash"])
+    const unmapped = built.find((m) => m.id === "brand-new-model")!
+    expect(unmapped.name).toBe("Brand New*")
+    // No models.dev entry means no trusted price; the gateway's own levels stand.
+    expect(unmapped.cost).toEqual([])
+    expect(unmapped.efforts).toEqual(["high"])
     expect(logged.join(" ")).toContain("brand-new-model")
+  })
+
+  it("still zero-prices an unmapped model the server marks free", () => {
+    const built = buildModels({
+      catalog: [model("brand-new-free", "Brand New Free", 0)],
+      config: DEFAULT_CONFIG,
+      modelsDev: null,
+      log: () => {},
+    })
+    expect(built[0].cost).toEqual([{ input: 0, output: 0, cache: { read: 0, write: 0 } }])
+    expect(built[0].name).toBe("Brand New Free*")
+  })
+
+  it("puts the star after the credit suffix when unmapped names collide", () => {
+    const built = buildModels({
+      catalog: [model("new-a", "Twin", 0.1), model("new-b", "Twin", 0.2)],
+      config: DEFAULT_CONFIG,
+      modelsDev: null,
+      log: () => {},
+    })
+    expect(built.map((m) => m.name)).toEqual(["Twin(x0.10)*", "Twin(x0.20)*"])
+  })
+
+  it("does not mistake Object.prototype keys for mappings", () => {
+    for (const id of ["constructor", "toString", "valueOf", "hasOwnProperty"]) {
+      const built = buildModels({
+        catalog: [model(id, id, 0.5)],
+        config: DEFAULT_CONFIG,
+        modelsDev: null,
+        log: () => {},
+      })
+      expect(built[0].name).toBe(`${id}*`)
+      expect(built[0].cost).toEqual([])
+    }
   })
 
   it("keeps the bare name when the remaining names do not collide", () => {

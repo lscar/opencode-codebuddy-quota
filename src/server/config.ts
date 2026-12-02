@@ -1,6 +1,6 @@
-import { existsSync, readFileSync } from "node:fs"
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs"
 import { homedir } from "node:os"
-import { join } from "node:path"
+import { dirname, join } from "node:path"
 import { DEFAULT_PACKAGE_VERSION, isVersion } from "./package-spec"
 
 /** Where a CodeBuddy model lives in the models.dev catalog. */
@@ -13,7 +13,11 @@ export interface ModelMapping {
 
 /** Keys the user may override; everything else in the file is ignored. */
 export interface QuotaConfig {
-  /** CodeBuddy model id → its models.dev entry. A model absent here is never offered. */
+  /**
+   * CodeBuddy model id → its models.dev entry. A model absent here is still
+   * offered, with `*` appended to its display name, but carries no trusted
+   * price (unless upstream marks it free) and no vendor reasoning levels.
+   */
   models: Record<string, ModelMapping>
   /** Hard block, applied on top of `models`: listed ids are dropped even when mapped. */
   excluded_models: string[]
@@ -28,6 +32,13 @@ export interface QuotaConfig {
   embedding_model: string
   /** Local (transformers.js) embedding model id; `""` means no local model. */
   local_embedding_model: string
+  /**
+   * Opt-in to receiving new shipped defaults. When true and the file's
+   * `plugin_version` is behind this plugin's version, the whole file is
+   * rewritten from the defaults (the previous copy is kept as `.bak`). Off by
+   * default: user edits win over later plugin updates.
+   */
+  overwrite_config: boolean
 }
 
 /**
@@ -44,24 +55,27 @@ export const DEFAULT_CONFIG: QuotaConfig = {
     "glm-5.3-flashx": { provider: "zhipuai", model: "glm-5.3-flashx" },
     "minimax-m3.1-flash": { provider: "minimax-cn", model: "MiniMax-M3.1-Flash" },
     "step-5-preview": { provider: "stepfun", model: "step-5-preview" },
+    // CodeBuddy replaced its preview with the final Step-5 id on the cli allowlist.
+    "step-5": { provider: "stepfun", model: "step-5" },
     "mimo-v2.6-pro": { provider: "xiaomi", model: "mimo-v2.6-pro" },
     hy4std: { provider: "tencent-tokenhub", model: "hy4" },
-    // `Hy4 flash` ships twice: a free id and a paid one. models.dev has no
-    // flash entry, so both map to Hy4; the free one is zero-priced by credits.
-    "hy4flash-free": { provider: "tencent-tokenhub", model: "hy4" },
-    hy4flash: { provider: "tencent-tokenhub", model: "hy4" },
+    // `Hy4 flash` ships twice: a free id and a paid one. Both map to models.dev's
+    // hy4-flash; the free one is zero-priced by credits.
+    "hy4flash-free": { provider: "tencent-tokenhub", model: "hy4-flash" },
+    hy4flash: { provider: "tencent-tokenhub", model: "hy4-flash" },
     hy4free: { provider: "tencent-tokenhub", model: "hy4" },
     hy3: { provider: "tencent-tokenhub", model: "hy3" },
     "hy3-x": { provider: "tencent-tokenhub", model: "hy3" },
     // Same model as minimax-m3.1-flash; CodeBuddy just bills it under its own id.
     "space-bunny": { provider: "minimax-cn", model: "MiniMax-M3.1-Flash" },
     // International-site cli-whitelist (ids from /v3/config agents[cli]).
-    // Four virtual routing aliases (default/fast/balanced/primary-model) have no
-    // models.dev entity and are intentionally left unmapped so they are skipped.
+    // The four virtual routing aliases (default/fast/balanced/primary-model)
+    // have no models.dev entity. Not mapped: they are shown with a `*` unless
+    // excluded by the user. The current catalog uses auto/max-model instead.
     "hy4-preview": { provider: "tencent-tokenhub", model: "hy4-preview" },
     // SG variant shares the same underlying model; models.dev has no separate id.
     "deepseek-v4.1-flash-sg": { provider: "deepseek", model: "deepseek-v4-flash" },
-    // models.dev v3 carries all GPT ids under openai; use the official vendor.
+    // models.dev carries all GPT ids under openai; use the official vendor.
     "gpt-6-astra": { provider: "openai", model: "gpt-6-astra" },
     "gpt-6.1-sol": { provider: "openai", model: "gpt-6.1-sol" },
     "gpt-6-sol": { provider: "openai", model: "gpt-6-sol" },
@@ -85,14 +99,28 @@ export const DEFAULT_CONFIG: QuotaConfig = {
     "kimi-k3.1-pro-highspeed": { provider: "moonshotai", model: "kimi-k3.1-pro-highspeed" },
   },
   // auto/max-model are virtual routing tiers with no models.dev entity; exclude
-  // them explicitly rather than relying on the no-mapping skip.
+  // them explicitly rather than relying on the unmapped path, which now offers
+  // every model with a `*` marker.
   excluded_models: ["space-bunny", "hy3", "hy3-x", "auto", "max-model"],
   package_version: DEFAULT_PACKAGE_VERSION,
   embedding_model: "bge-m3",
   local_embedding_model: "",
+  overwrite_config: false,
 }
 
 export const CONFIG_FILE_NAME = "codebuddy-quota.json"
+
+/**
+ * This plugin's own version from its package.json. Config files record it as
+ * `plugin_version` so an upgrade that changes defaults can refresh opted-in
+ * files without a separate version counter to maintain by hand.
+ */
+export function pluginVersion(): string {
+  const pkg = JSON.parse(readFileSync(join(import.meta.dir, "..", "..", "package.json"), "utf8")) as {
+    version?: unknown
+  }
+  return typeof pkg.version === "string" ? pkg.version : "0.0.0"
+}
 
 /** `$XDG_CONFIG_HOME/opencode`, or `~/.config/opencode` when it is unset. */
 export function configDir(
@@ -104,9 +132,108 @@ export function configDir(
   return join(home, ".config", "opencode")
 }
 
-/** `~/.config/opencode/codebuddy-quota.json`, beside the user's `opencode.json(c)`. */
+/** `$XDG_CONFIG_HOME/opencode/codebuddy-quota.json`, or `~/.config/opencode/...` by default, beside the user's `opencode.json(c)`. */
 export function configPath(home: string = homedir()): string {
   return join(configDir(undefined, home), CONFIG_FILE_NAME)
+}
+
+export interface EnsureConfigDeps {
+  configPath?: string
+  exists?: (path: string) => boolean
+  readFile?: (path: string) => string
+  mkdir?: (dir: string) => void
+  writeFile?: (path: string, content: string) => void
+  /** Called with the old text before an opt-in rewrite. Defaults to a single `.bak` copy, overwritten on each upgrade. */
+  backup?: (path: string, content: string) => void
+}
+
+export interface EnsureConfigResult {
+  path: string
+  /** The file did not exist and was created from the defaults. */
+  created: boolean
+  /** An opted-in file was behind and got rewritten from the defaults. */
+  upgraded: boolean
+}
+
+/**
+ * Writes an editable copy of the defaults next to `opencode.json(c)` when the
+ * user has none. The file must be discoverable: the plugin directory would hide
+ * it behind a package install.
+ *
+ * An existing file is the user's, not ours. It is only rewritten when the user
+ * opted in with `overwrite_config: true` AND its `plugin_version` is behind this
+ * release; the previous copy is saved as `.bak`. Comparing the plugin's own
+ * version means defaults are refreshed whenever the plugin is upgraded.
+ *
+ * A failed mkdir/write or an unreadable file throws; the plugin's setup wraps
+ * this call and falls back to the built-in defaults so startup never breaks.
+ */
+export function ensureConfigFile(deps: EnsureConfigDeps = {}): EnsureConfigResult {
+  const path = deps.configPath ?? configPath()
+  const exists = deps.exists ?? existsSync
+  const currentVersion = pluginVersion()
+  const write = deps.writeFile ?? ((p: string, content: string) => writeFileSync(p, content, "utf8"))
+  // The opt-in flag is the one key a rewrite must carry over: dropping it would
+  // silently unsubscribe the file from future upgrades.
+  const render = (overwrite: boolean) =>
+    `${JSON.stringify({ ...DEFAULT_CONFIG, overwrite_config: overwrite, plugin_version: currentVersion }, null, 2)}\n`
+
+  if (exists(path)) {
+    const read = deps.readFile ?? ((p: string) => readFileSync(p, "utf8"))
+    let content: string
+    try {
+      content = read(path)
+    } catch {
+      return { path, created: false, upgraded: false }
+    }
+    let parsed: unknown
+    try {
+      parsed = JSON.parse(content)
+    } catch {
+      return { path, created: false, upgraded: false }
+    }
+    if (!isRecord(parsed) || parsed.overwrite_config !== true) {
+      return { path, created: false, upgraded: false }
+    }
+    // A missing or malformed pin counts as behind: the user asked to follow the
+    // shipped defaults, so there is nothing to preserve.
+    if (!isOlderVersion(parsed.plugin_version, currentVersion)) {
+      return { path, created: false, upgraded: false }
+    }
+    const backup = deps.backup ?? ((p: string, old: string) => writeFileSync(`${p}.bak`, old, "utf8"))
+    try {
+      backup(path, content)
+    } catch {
+      // The rewrite is what was asked for; a failed backup must not block it.
+    }
+    write(path, render(true))
+    return { path, created: false, upgraded: true }
+  }
+
+  const mkdir = deps.mkdir ?? ((dir: string) => mkdirSync(dir, { recursive: true }))
+  mkdir(dirname(path))
+  write(path, render(false))
+  return { path, created: true, upgraded: false }
+}
+
+/**
+ * True when `candidate` is a semver older than `current`. Only the numeric
+ * major/minor/patch segments are compared; pre-release and build metadata
+ * (`0.1.4-rc.1`, `+build`) are ignored, so an rc and its final are equal.
+ * A malformed candidate counts as behind.
+ */
+function isOlderVersion(candidate: unknown, current: string): boolean {
+  if (typeof candidate !== "string" || !isVersion(candidate)) return true
+  const segments = (v: string) => v.split(/[-+]/, 1)[0].split(".").map(Number)
+  const left = segments(candidate)
+  const right = segments(current)
+  for (let i = 0; i < Math.max(left.length, right.length); i++) {
+    const a = left[i] ?? 0
+    const b = right[i] ?? 0
+    if (a < b) return true
+    if (a > b) return false
+  }
+  return false
 }
 
 /**
@@ -203,6 +330,7 @@ export function loadConfig(deps: LoadConfigDeps = {}): QuotaConfig {
   // Only a real version may reach the config writer: anything else would be
   // written verbatim into the provider's `package` spec.
   const packageVersion = isVersion(parsed.package_version) ? parsed.package_version : undefined
+  const overwrite = typeof parsed.overwrite_config === "boolean" ? parsed.overwrite_config : undefined
 
   return {
     models: models ? { ...DEFAULT_CONFIG.models, ...models } : DEFAULT_CONFIG.models,
@@ -211,5 +339,6 @@ export function loadConfig(deps: LoadConfigDeps = {}): QuotaConfig {
     embedding_model: optionalString(parsed.embedding_model) ?? DEFAULT_CONFIG.embedding_model,
     local_embedding_model:
       optionalString(parsed.local_embedding_model) ?? DEFAULT_CONFIG.local_embedding_model,
+    overwrite_config: overwrite ?? DEFAULT_CONFIG.overwrite_config,
   }
 }

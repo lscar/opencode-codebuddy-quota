@@ -363,6 +363,85 @@ describe("handleRequest", () => {
     }
   })
 
+  it("normalizes an upstream CodeBuddy chat error while keeping the status", async () => {
+    const payload = JSON.stringify({
+      code: 6004,
+      msg: "usage exceeds frequency limit",
+      requestId: "rid-1",
+    })
+    const fetchImpl = (async () =>
+      new Response(payload, {
+        status: 429,
+        headers: { "content-type": "application/json", "retry-after": "3600" },
+      })
+    ) as unknown as typeof fetch
+    const res = resDouble()
+    await handleRequest({ url: "/intl/v2/chat/completions", method: "POST" }, res, {
+      store: storeWith("intl"), fetchImpl, readBody: async () => "{}",
+    })
+    expect(res.statusCode).toBe(429)
+    expect(JSON.parse(res.chunks.join(""))).toEqual({
+      error: {
+        message: "usage exceeds frequency limit",
+        type: "rate_limit_exceeded",
+        code: "6004",
+        request_id: "rid-1",
+      },
+    })
+    // Normalizing the body must not drop retry hints: OpenCode schedules its backoff from them.
+    expect(res.headers["retry-after"]).toBe("3600")
+  })
+
+  it("drops content-encoding from a normalized error while keeping retry-after", async () => {
+    const payload = JSON.stringify({ code: 6004, msg: "usage exceeds frequency limit" })
+    const fetchImpl = (async () =>
+      new Response(payload, {
+        status: 429,
+        headers: {
+          "content-type": "application/problem+json",
+          "content-encoding": "gzip",
+          "retry-after": "3600",
+        },
+      })
+    ) as unknown as typeof fetch
+    const res = resDouble()
+    await handleRequest({ url: "/intl/v2/chat/completions", method: "POST" }, res, {
+      store: storeWith("intl"), fetchImpl, readBody: async () => "{}",
+    })
+    expect(res.statusCode).toBe(429)
+    // undici already decoded the body; forwarding the gzip header would make a
+    // strict client gunzip plain JSON a second time.
+    expect(res.headers["content-encoding"]).toBeUndefined()
+    expect(res.headers["retry-after"]).toBe("3600")
+    expect(JSON.parse(res.chunks.join("")).error.message).toBe("usage exceeds frequency limit")
+  })
+
+  it("leaves an already OpenAI-shaped upstream error body untouched", async () => {
+    const payload = JSON.stringify({ error: { message: "already openai" } })
+    const fetchImpl = (async () =>
+      new Response(payload, { status: 429, headers: { "content-type": "application/json" } })
+    ) as unknown as typeof fetch
+    const res = resDouble()
+    await handleRequest({ url: "/cn/v2/chat/completions", method: "POST" }, res, {
+      store: storeWith(), fetchImpl, readBody: async () => "{}",
+    })
+    expect(res.statusCode).toBe(429)
+    expect(res.chunks.join("")).toBe(payload)
+  })
+
+  it("does not rewrite an embeddings error body", async () => {
+    const payload = JSON.stringify({ code: 6004, msg: "usage exceeds frequency limit" })
+    const fetchImpl = (async () =>
+      new Response(payload, { status: 429, headers: { "content-type": "application/json" } })
+    ) as unknown as typeof fetch
+    const res = resDouble()
+    await handleRequest({ url: "/cn/v2/embeddings", method: "POST" }, res, {
+      store: storeWith(), fetchImpl, readBody: async () => JSON.stringify({ model: "bge-m3", input: "hi" }),
+    })
+    expect(res.statusCode).toBe(429)
+    expect(res.chunks.join("")).toBe(payload)
+  })
+
   it("aggregates SSE into one JSON body when the client asks for stream:false", async () => {
     const sse = [
       'data: {"id":"c1","object":"chat.completion.chunk","created":1,"model":"m","choices":[{"index":0,"delta":{"role":"assistant","content":""},"finish_reason":""}],"usage":null}\n\n',

@@ -10,7 +10,7 @@ import type { ModelMapping } from "./config"
  * which is exactly why the mapping names the provider rather than inferring it.
  */
 
-/** models.dev v3 sometimes declares cache.write as per-duration tiers, e.g. {"5m":3,"1h":6}. */
+/** models.dev sometimes declares cache.write as per-duration tiers, e.g. {"5m":3,"1h":6}. */
 export type CacheWritePrice = number | Record<string, number>
 
 export interface ModelsDevCost {
@@ -35,7 +35,7 @@ export interface ModelsDevEntry {
   }
 }
 
-/** `{ [providerID]: { models: { [modelID]: entry } } }`, as stored under `models-dev:v3:catalog`. */
+/** `{ [providerID]: { models: { [modelID]: entry } } }`, as stored under `models-dev:v4:catalog`. */
 export type ModelsDevCatalog = Record<string, { models?: Record<string, ModelsDevEntry> }>
 
 export interface ModelCost {
@@ -101,7 +101,7 @@ function toCost(entry: ModelsDevEntry): ModelCost | null {
   return {
     input,
     output,
-    // Most catalog entries omit cache.write; some v3 entries declare it as a
+    // Most catalog entries omit cache.write; some declare it as a
     // per-duration tier object. Neither is a usable scalar, so fall back to zero.
     cache: {
       read: finitePrice(text?.input?.cache?.read),

@@ -37,7 +37,7 @@ OpenCode 插件：在状态栏显示 CodeBuddy 额度胶囊，并把 CodeBuddy �
 
 ## 配置
 
-高级映射配置位于 `~/.config/opencode/codebuddy-quota.json`（可选）：
+高级映射配置默认生成在 `~/.config/opencode/codebuddy-quota.json`，与 `opencode.json(c)` 同目录，便于直接编辑；文件不存在时插件会写入一份默认值。已有文件默认不会被覆盖，只有显式开启 `overwrite_config`，且文件里的 `plugin_version` 落后于插件版本（取插件 `package.json` 的 `version`）时才会整体刷新（刷新前保留 `.bak`）：
 
 ```jsonc
 {
@@ -45,12 +45,15 @@ OpenCode 插件：在状态栏显示 CodeBuddy 额度胶囊，并把 CodeBuddy �
     "<codebuddy-id>": { "provider": "<models.dev-provider>", "model": "<model-id>" }
   },
   "excluded_models": ["space-bunny", "hy3", "hy3-x", "auto", "max-model"],
-  "package_version": "2.0.90"
+  "package_version": "2.0.90",
+  "overwrite_config": false
 }
 ```
 
-- `models`：CodeBuddy 模型 id → models.dev 坐标；未映射的模型不会进入选择器。
-- `excluded_models`：硬排除的模型 id（含虚拟路由档位 `auto` / `max-model`）。
+- `models`：CodeBuddy 模型 id → models.dev 坐标；未映射的模型仍会进入选择器，但名字末尾带 `*`，且不带可信价格与厂商档位（上游标为免费的仍是零价）。
+- `excluded_models`：硬排除的模型 id（含虚拟路由档位与别名）。
+- `overwrite_config`：默认 `false`；设为 `true` 后，文件里的 `plugin_version` 落后于插件版本时，插件会整体覆盖该文件。覆盖前会把旧文件备份为 `.bak`（单份，每次覆盖都会被最新一次覆盖），版本比较只按 `x.y.z` 数字段，忽略预发布与构建元数据（如 `-rc.1`、`+build`）。
+- `plugin_version`：由插件写入的标记，记录该文件是按哪个插件版本生成的，用户无需编辑。
 - `package_version`：写入 provider 的 `@ai-sdk/openai-compatible` 版本。
 
 默认配置见 `config.default.json`。

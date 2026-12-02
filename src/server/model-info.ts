@@ -3,9 +3,9 @@ import type { QuotaConfig } from "./config"
 import { resolveCost, vendorEfforts, type ModelCost, type ModelsDevCatalog } from "./pricing"
 
 /**
- * Turns the CodeBuddy catalog into the shape a provider needs: models filtered
- * down to the ones the user mapped, priced, and renamed where two of them would
- * otherwise be indistinguishable in a model picker.
+ * Turns the CodeBuddy catalog into the shape a provider needs: models minus the
+ * user's exclusions, priced and renamed, with unmapped models kept but starred
+ * so the picker shows which entries have no trusted price yet.
  */
 
 export interface ImportedModel {
@@ -62,21 +62,23 @@ export function buildModels(deps: BuildModelsDeps): readonly ImportedModel[] {
   const { config, modelsDev, log } = deps
   const excluded = new Set(config.excluded_models)
 
-  // A model the user has not mapped is not offered at all: without a models.dev
-  // entry there is no price and no vendor reasoning table, and guessing either
-  // would put a model in the picker that cannot be described correctly.
+  // A model the user has not mapped is still offered: a new CodeBuddy model is
+  // usable before anyone writes a models.dev mapping for it. It stays unpriced
+  // unless upstream marks it free, and gets a `*` after naming so the gap is
+  // visible in the picker.
   const kept: CatalogModel[] = []
   for (const model of deps.catalog) {
     if (excluded.has(model.id)) continue
-    if (!config.models[model.id]) {
-      log(`${model.id} has no models entry in codebuddy-quota.json; not offered`)
-      continue
+    if (!Object.hasOwn(config.models, model.id)) {
+      log(`${model.id} has no models entry in codebuddy-quota.json; offering it with a * suffix`)
     }
     kept.push(model)
   }
 
   const built = kept.map<ImportedModel>((model) => {
-    const mapping = config.models[model.id]
+    // `in`/truthiness would treat Object.prototype keys ("constructor") as
+    // mappings for a model id that happens to collide with them.
+    const mapping = Object.hasOwn(config.models, model.id) ? config.models[model.id] : undefined
     // Vendor levels win over whatever the gateway advertises. A model models.dev
     // knows nothing about keeps the server's levels rather than losing the
     // ability to reason at all.
@@ -105,5 +107,9 @@ export function buildModels(deps: BuildModelsDeps): readonly ImportedModel[] {
   const credits = new Map(kept.map((model) => [model.id, model.credits]))
   // Sorted by id so the picker is stable no matter what order the server sends.
   const sorted = [...built].sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))
-  return dedupeNames(sorted, credits)
+  // Star after de-duplication so the marker stays the final character even when
+  // a name collision added a credit suffix.
+  return dedupeNames(sorted, credits).map((model) =>
+    Object.hasOwn(config.models, model.id) ? model : { ...model, name: `${model.name}*` },
+  )
 }

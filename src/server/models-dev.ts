@@ -12,7 +12,7 @@ import type { ModelsDevCatalog } from "./pricing"
  * degrade to "no prices" rather than break the plugin.
  */
 
-const KV_KEY = "models-dev:v3:catalog"
+const KV_KEY = "models-dev:v4:catalog"
 const DB_FILE = "opencode.db"
 /** Long enough to ride out another process's write lock, short enough not to stall a transform. */
 const BUSY_TIMEOUT_MS = 2_000

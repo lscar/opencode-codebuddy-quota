@@ -3,7 +3,7 @@ import { Plugin } from "@opencode/plugin"
 import { CodebuddyQuota } from "./rpc"
 import { PROXY_PORT, type Site } from "./src/shared"
 import { fetchCatalog } from "./src/server/catalog"
-import { loadConfig, opencodeConfigPath, type QuotaConfig } from "./src/server/config"
+import { ensureConfigFile, loadConfig, opencodeConfigPath, type QuotaConfig } from "./src/server/config"
 import { writeProvider } from "./src/server/config-writer"
 import { clearLocalEmbedderMemo, createLocalEmbedder, type LocalEmbedding } from "./src/server/embedding-local"
 import { resolveEmbeddingMode } from "./src/server/embedding-mode"
@@ -108,6 +108,18 @@ export default Plugin.define({
   id: "codebuddy-quota",
   async setup(ctx) {
     const log = createDedupedLogger((line) => console.warn(line), "[codebuddy-quota]")
+
+    // Make the editable config discoverable before anything reads it. The file
+    // sits in OpenCode's own config directory; an existing one is left alone.
+    try {
+      const configFile = ensureConfigFile()
+      if (configFile.created) log(`created ${configFile.path}; edit it to add or override model mappings`)
+      else if (configFile.upgraded) {
+        log(`rewrote ${configFile.path} to the shipped defaults; the previous copy is ${configFile.path}.bak`)
+      }
+    } catch (error) {
+      log(`could not create the model config: ${String((error as Error)?.message ?? error)}`)
+    }
 
     // Restore both sites' credentials from the plugin-owned cache; no CLI auth
     // file is read, and no token ever reaches the GUI.
