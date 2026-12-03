@@ -1,5 +1,6 @@
 import { describe, expect, it } from "bun:test"
 import { makeRpcHandlers } from "./src/server/rpc-handlers"
+import { DEFAULT_CONFIG } from "./src/server/config"
 import type { TokenStore, TokenCache } from "./src/server/token-store"
 import type { QuotaSource, Reading } from "./src/server/quota-source"
 import type { RateLimitStore } from "./src/server/rate-limit-store"
@@ -265,5 +266,142 @@ describe("RPC handler assembly", () => {
     // The re-import is fire-and-forget; its catch runs in a later microtask.
     await new Promise((r) => setTimeout(r, 0))
     expect(logs.some((m) => m.includes("post-login model re-import failed"))).toBe(true)
+  })
+})
+
+describe("settings RPC handlers", () => {
+  const baseDeps = () => ({
+    store: fakeStore(), source: fakeSource(), log: () => {}, refreshMinutes: 10,
+  })
+  type Mapping = { provider: string; model: string }
+
+  it("setConfig accepts a valid value and returns it", async () => {
+    const got: { v?: number } = {}
+    const handlers = makeRpcHandlers({
+      ...baseDeps(),
+      setRefreshMinutes: (v: number) => { got.v = v; return { ok: true } },
+    })
+    const out = await (handlers as unknown as { setConfig(i: unknown): Promise<unknown> }).setConfig(
+      { refreshMinutes: 15 },
+    )
+    expect(got.v).toBe(15)
+    expect(out).toEqual({ ok: true, refreshMinutes: 15, error: null })
+  })
+
+  it("setConfig rejects an out-of-range value without calling the setter", async () => {
+    let called = false
+    const handlers = makeRpcHandlers({
+      ...baseDeps(),
+      setRefreshMinutes: () => { called = true; return { ok: true } },
+    })
+    const out = (await (handlers as unknown as { setConfig(i: unknown): Promise<unknown> }).setConfig(
+      { refreshMinutes: 99 },
+    )) as { ok: boolean; refreshMinutes: number }
+    expect(called).toBe(false)
+    expect(out.ok).toBe(false)
+    expect(out.refreshMinutes).toBe(10)
+  })
+
+  it("setConfig surfaces a write failure with the injected snapshot", async () => {
+    const handlers = makeRpcHandlers({
+      ...baseDeps(),
+      setRefreshMinutes: () => ({ ok: false, error: "disk full" }),
+    })
+    const out = (await (handlers as unknown as { setConfig(i: unknown): Promise<unknown> }).setConfig(
+      { refreshMinutes: 15 },
+    )) as { ok: boolean; error: string | null; refreshMinutes: number }
+    expect(out).toEqual({ ok: false, refreshMinutes: 10, error: "disk full" })
+  })
+
+  it("setModelMapping forwards codebuddyId/provider/model", async () => {
+    const seen: { id?: string; m?: Mapping } = {}
+    const handlers = makeRpcHandlers({
+      ...baseDeps(),
+      setModelMapping: (id: string, m: Mapping) => { seen.id = id; seen.m = m; return { ok: true } },
+    })
+    const out = await (handlers as unknown as { setModelMapping(i: unknown): Promise<unknown> }).setModelMapping(
+      { codebuddyId: "brand-new", provider: "deepseek", model: "deepseek-v4" },
+    )
+    expect(seen).toEqual({ id: "brand-new", m: { provider: "deepseek", model: "deepseek-v4" } })
+    expect(out).toEqual({ ok: true, error: null })
+  })
+
+  it("listUnmapped returns only unmapped models for the requested site", async () => {
+    const catalog = [
+      { id: "glm-5.3-flash", name: "GLM-5.3-Flash", credits: 0.08, imageInput: true, efforts: ["high"], defaultEffort: "high" },
+      { id: "brand-new", name: "Brand New", credits: null, imageInput: true, efforts: ["high"], defaultEffort: "high" },
+    ]
+    const handlers = makeRpcHandlers({
+      ...baseDeps(),
+      getCatalog: () => catalog,
+      loadConfig: () => DEFAULT_CONFIG,
+    })
+    const out = (await (handlers as unknown as { listUnmapped(i: unknown): Promise<unknown> }).listUnmapped(
+      { site: "intl" },
+    )) as { models: Array<{ id: string; name: string }> }
+    expect(out.models).toEqual([{ id: "brand-new", name: "Brand New" }])
+  })
+
+  it("listUnmapped returns an empty list when no catalog is cached", async () => {
+    const handlers = makeRpcHandlers({ ...baseDeps(), loadConfig: () => DEFAULT_CONFIG })
+    const out = (await (handlers as unknown as { listUnmapped(i: unknown): Promise<unknown> }).listUnmapped(
+      {},
+    )) as { models: unknown[] }
+    expect(out.models).toEqual([])
+  })
+
+  it("setModelMapping rejects an empty provider or model", async () => {
+    let called = false
+    const handlers = makeRpcHandlers({
+      ...baseDeps(),
+      setModelMapping: () => { called = true; return { ok: true } },
+    })
+    const out = (await (handlers as unknown as { setModelMapping(i: unknown): Promise<unknown> }).setModelMapping(
+      { codebuddyId: "x", provider: "", model: "y" },
+    )) as { ok: boolean; error: string | null }
+    expect(called).toBe(false)
+    expect(out.ok).toBe(false)
+  })
+
+  it("listUnmapped returns an empty list when loadConfig is not injected", async () => {
+    const handlers = makeRpcHandlers({ ...baseDeps(), getCatalog: () => [] })
+    const out = (await (handlers as unknown as { listUnmapped(i: unknown): Promise<unknown> }).listUnmapped(
+      {},
+    )) as { models: unknown[] }
+    expect(out.models).toEqual([])
+  })
+  it("listModelsDev trims entries to {id, models:[{id,name}]} and handles null", async () => {
+    const handlers = makeRpcHandlers({
+      ...baseDeps(),
+      readModelsDevCatalog: () => ({
+        deepseek: { models: { "deepseek-v4": { name: "DeepSeek V4", cost: {} as never } } },
+      }),
+    })
+    const out = (await (handlers as unknown as { listModelsDev(): Promise<unknown> }).listModelsDev()) as {
+      providers: Array<{ id: string; models: Array<{ id: string; name: string }> }>
+    }
+    expect(out.providers).toEqual([
+      { id: "deepseek", models: [{ id: "deepseek-v4", name: "DeepSeek V4" }] },
+    ])
+
+    const empty = makeRpcHandlers({ ...baseDeps(), readModelsDevCatalog: () => null })
+    expect(await (empty as unknown as { listModelsDev(): Promise<unknown> }).listModelsDev()).toEqual({
+      usedProviders: [], providers: [],
+    })
+  })
+
+  it("listModelsDev reports the providers the user already maps to", async () => {
+    const handlers = makeRpcHandlers({
+      ...baseDeps(),
+      readModelsDevCatalog: () => null,
+      loadConfig: () => ({
+        ...DEFAULT_CONFIG,
+        models: { a: { provider: "some-vendor", model: "x" }, b: { provider: "deepseek", model: "y" } },
+      }),
+    })
+    const out = (await (handlers as unknown as { listModelsDev(): Promise<unknown> }).listModelsDev()) as {
+      usedProviders: string[]
+    }
+    expect(out.usedProviders).toEqual(["deepseek", "some-vendor"])
   })
 })

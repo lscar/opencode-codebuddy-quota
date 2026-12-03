@@ -1,6 +1,10 @@
 import type { RateLimitInfo, Site } from "../shared"
+import type { CatalogModel } from "./catalog"
+import type { ModelMapping, QuotaConfig, WriteConfigResult } from "./config"
 import { createLoginGate, type LoginGate } from "./login-gate"
 import { getAuthState, openBrowser, pollToken, type SiteAuth } from "./login"
+import { unmappedModels } from "./model-info"
+import type { ModelsDevCatalog } from "./pricing"
 import { resolveSite } from "./site-select"
 import { siteInfo } from "./site-state"
 import type { TokenStore } from "./token-store"
@@ -8,11 +12,18 @@ import type { RateLimitStore } from "./rate-limit-store"
 import type { QuotaSource, Reading } from "./quota-source"
 import { toWireReading, type WireReading } from "./wire"
 
-/** The `read`/`login` handlers the plugin registers over RPC. */
+/** The handlers the plugin registers over RPC. */
 export interface RpcHandlers {
   read(input: unknown, context: { signal: AbortSignal }): Promise<WireReading>
   login(input: unknown): Promise<{ ok: boolean; error: string | null }>
   config(): Promise<{ refreshMinutes: number }>
+  setConfig(input: unknown): Promise<{ ok: boolean; refreshMinutes: number; error: string | null }>
+  setModelMapping(input: unknown): Promise<{ ok: boolean; error: string | null }>
+  listUnmapped(input: unknown): Promise<{ models: Array<{ id: string; name: string }> }>
+  listModelsDev(): Promise<{
+    usedProviders: string[]
+    providers: Array<{ id: string; models: Array<{ id: string; name: string }> }>
+  }>
 }
 
 export interface HandlerDeps {
@@ -32,6 +43,16 @@ export interface HandlerDeps {
   refreshMinutes?: number
   /** Best-effort source of model-level rate limits; absent yields an empty list. */
   rateLimitStore?: RateLimitStore
+  /** Persist a new refresh interval; absent makes `setConfig` report failure. */
+  setRefreshMinutes?: (value: number) => WriteConfigResult
+  /** Persist one model mapping; absent makes `setModelMapping` report failure. */
+  setModelMapping?: (codebuddyId: string, mapping: ModelMapping) => WriteConfigResult
+  /** Cached CodeBuddy catalog per site (filled by the models source); absent yields no unmapped models. */
+  getCatalog?: (site: Site) => readonly CatalogModel[] | null
+  /** Reads the models.dev catalog for the mapping picker; absent yields no providers. */
+  readModelsDevCatalog?: () => ModelsDevCatalog | null
+  /** Current config (for the unmapped-model check); absent means every catalog model is treated as unmapped. */
+  loadConfig?: () => QuotaConfig
 }
 
 /**
@@ -68,6 +89,57 @@ export function makeRpcHandlers(deps: HandlerDeps): RpcHandlers {
     },
     async config() {
       return { refreshMinutes: deps.refreshMinutes ?? 10 }
+    },
+    async setConfig(input) {
+      const value = (input as { refreshMinutes?: unknown } | undefined)?.refreshMinutes
+      // Re-check here as well: the host validates the schema, but a caller that
+      // skips it must not reach a 0ms timer or a half-written range.
+      const snapshot = deps.refreshMinutes ?? 10
+      if (typeof value !== "number" || !Number.isInteger(value) || value < 1 || value > 30) {
+        return { ok: false, refreshMinutes: snapshot, error: "refresh_minutes must be an integer from 1 to 30" }
+      }
+      const result = deps.setRefreshMinutes?.(value) ?? { ok: false, error: "settings editing is unavailable" }
+      return {
+        ok: result.ok,
+        // On success the written value; on failure the last known one.
+        refreshMinutes: result.ok ? value : snapshot,
+        error: result.ok ? null : (result.error ?? "could not write the config"),
+      }
+    },
+    async setModelMapping(input) {
+      const { codebuddyId, provider, model } = (input ?? {}) as {
+        codebuddyId?: string; provider?: string; model?: string
+      }
+      if (!codebuddyId || !provider || !model) {
+        return { ok: false, error: "codebuddyId, provider and model are all required" }
+      }
+      const result = deps.setModelMapping?.(codebuddyId, { provider, model })
+        ?? { ok: false, error: "settings editing is unavailable" }
+      return { ok: result.ok, error: result.ok ? null : (result.error ?? "could not write the config") }
+    },
+    async listUnmapped(input) {
+      const site = (input as { site?: Site } | undefined)?.site ?? "cn"
+      const catalog = deps.getCatalog?.(site) ?? []
+      const config = deps.loadConfig?.()
+      if (!config) return { models: [] }
+      return { models: unmappedModels(catalog, config) }
+    },
+    async listModelsDev() {
+      const catalog = deps.readModelsDevCatalog?.() ?? null
+      // The providers the user already maps to, so the picker never hides a
+      // provider a custom mapping depends on.
+      const usedProviders = [...new Set(
+        Object.values(deps.loadConfig?.()?.models ?? {}).map((m) => m.provider).filter(Boolean),
+      )].sort()
+      const providers = Object.entries(catalog ?? {})
+        .map(([id, entry]) => ({
+          id,
+          models: Object.entries(entry.models ?? {})
+            .map(([modelId, model]) => ({ id: modelId, name: model.name ?? modelId }))
+            .sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0)),
+        }))
+        .sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))
+      return { usedProviders, providers }
     },
     async login(input) {
       const site = (input as { site: Site }).site

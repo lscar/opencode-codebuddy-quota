@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs"
 import { join } from "node:path"
 import { buildModels } from "./model-info"
 import type { ModelsDevCatalog } from "./pricing"
-import { configDir, configPath, DEFAULT_CONFIG, ensureConfigFile, loadConfig, opencodeConfigPath, pluginVersion } from "./config"
+import { configDir, configPath, DEFAULT_CONFIG, ensureConfigFile, loadConfig, opencodeConfigPath, pluginVersion, setModelMapping, setRefreshMinutes } from "./config"
 import { DEFAULT_PACKAGE_VERSION } from "./package-spec"
 
 describe("loadConfig", () => {
@@ -224,9 +224,9 @@ describe("loadConfig", () => {
     }
   })
 
-  it("maps glm-5.4 through tencent-token-plan", () => {
+  it("maps glm-5.4 through the official zhipuai provider", () => {
     expect(DEFAULT_CONFIG.models["glm-5.4"]).toEqual({
-      provider: "tencent-token-plan",
+      provider: "zhipuai",
       model: "glm-5.4",
     })
   })
@@ -427,5 +427,130 @@ describe("opencodeConfigPath", () => {
 
   it("falls back to opencode.jsonc when neither exists", () => {
     expect(opencodeConfigPath("/cfg", () => false)).toBe(join("/cfg", "opencode.jsonc"))
+  })
+})
+
+describe("setRefreshMinutes", () => {
+  const mk = (initial: string | null) => {
+    let file = initial
+    const writes: string[] = []
+    const mkdirs: string[] = []
+    const deps = {
+      configPath: "/cfg/codebuddy-quota.json",
+      readFile: () => {
+        if (file === null) throw new Error("ENOENT")
+        return file
+      },
+      writeFile: (_p: string, s: string) => { writes.push(s); file = s },
+      mkdir: (d: string) => { mkdirs.push(d) },
+    }
+    return { deps, writes, mkdirs, read: () => file }
+  }
+
+  it("writes a valid value and preserves every other field", () => {
+    const existing = JSON.stringify({
+      ...DEFAULT_CONFIG,
+      refresh_minutes: 10,
+      excluded_models: ["hy3"],
+      models: { "glm-5.3": { provider: "zhipuai", model: "glm-5.3" } },
+    })
+    const { deps, read } = mk(existing)
+    const r = setRefreshMinutes(deps, 15)
+    expect(r.ok).toBe(true)
+    const parsed = JSON.parse(read()!)
+    expect(parsed.refresh_minutes).toBe(15)
+    expect(parsed.excluded_models).toEqual(["hy3"])
+    expect(parsed.models).toEqual({ "glm-5.3": { provider: "zhipuai", model: "glm-5.3" } })
+  })
+
+  it("rejects out-of-range or non-integer values without writing", () => {
+    for (const bad of [0, 31, 1.5, NaN]) {
+      const { deps, writes } = mk("{}")
+      const r = setRefreshMinutes(deps, bad)
+      expect(r.ok).toBe(false)
+      expect(writes.length).toBe(0)
+    }
+  })
+
+  it("refuses to overwrite an unparseable file", () => {
+    const { deps, writes } = mk("{ bad")
+    const r = setRefreshMinutes(deps, 15)
+    expect(r.ok).toBe(false)
+    expect(r.error).toContain("valid JSON")
+    expect(writes.length).toBe(0)
+  })
+
+  it("creates the file from defaults (with plugin_version) and mkdirs when missing", () => {
+    const { deps, mkdirs, read } = mk(null)
+    const r = setRefreshMinutes(deps, 20)
+    expect(r.ok).toBe(true)
+    expect(mkdirs.length).toBe(1)
+    const parsed = JSON.parse(read()!)
+    expect(parsed.refresh_minutes).toBe(20)
+    expect(parsed.plugin_version).toBe(pluginVersion())
+  })
+
+  it("does not overwrite a file that exists but cannot be read", () => {
+    let written = false
+    const deps = {
+      configPath: "/cfg/x.json",
+      readFile: () => { throw new Error("EACCES") },
+      exists: () => true,
+      writeFile: () => { written = true },
+      mkdir: () => {},
+    }
+    const r = setRefreshMinutes(deps, 15)
+    expect(r.ok).toBe(false)
+    expect(r.error).toContain("cannot read")
+    expect(written).toBe(false)
+  })
+
+  it("returns a failure result (not a throw) when the write fails", () => {
+    const deps = {
+      configPath: "/cfg/x.json",
+      readFile: () => "{}",
+      writeFile: () => { throw new Error("disk full") },
+      mkdir: () => {},
+    }
+    const r = setRefreshMinutes(deps, 15)
+    expect(r.ok).toBe(false)
+    expect(r.error).toBeTruthy()
+  })
+})
+
+describe("setModelMapping", () => {
+  const mk = (initial: string) => {
+    let file = initial
+    const deps = {
+      configPath: "/cfg/codebuddy-quota.json",
+      readFile: () => file,
+      writeFile: (_p: string, s: string) => { file = s },
+      mkdir: () => {},
+    }
+    return { deps, read: () => file }
+  }
+
+  it("adds a mapping without touching other models", () => {
+    const existing = JSON.stringify({ ...DEFAULT_CONFIG, models: { "glm-5.3": { provider: "zhipuai", model: "glm-5.3" } } })
+    const { deps, read } = mk(existing)
+    const r = setModelMapping(deps, "brand-new", { provider: "deepseek", model: "deepseek-v4" })
+    expect(r.ok).toBe(true)
+    const parsed = JSON.parse(read()!)
+    expect(parsed.models["brand-new"]).toEqual({ provider: "deepseek", model: "deepseek-v4" })
+    expect(parsed.models["glm-5.3"]).toEqual({ provider: "zhipuai", model: "glm-5.3" })
+  })
+
+  it("overwrites an existing mapping for the same id", () => {
+    const existing = JSON.stringify({ ...DEFAULT_CONFIG, models: { m: { provider: "a", model: "b" } } })
+    const { deps, read } = mk(existing)
+    setModelMapping(deps, "m", { provider: "c", model: "d" })
+    expect(JSON.parse(read()!).models.m).toEqual({ provider: "c", model: "d" })
+  })
+
+  it("rejects an empty provider or model without writing", () => {
+    const { deps, read } = mk("{}")
+    expect(setModelMapping(deps, "m", { provider: "", model: "d" }).ok).toBe(false)
+    expect(setModelMapping(deps, "m", { provider: "c", model: "" }).ok).toBe(false)
+    expect(read()).toBe("{}")
   })
 })

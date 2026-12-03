@@ -4,7 +4,9 @@ import { CodebuddyQuota } from "./rpc"
 describe("CodebuddyQuota contract", () => {
   it("registers under the v2 plugin id with read + login methods", () => {
     expect(CodebuddyQuota.id).toBe("codebuddy-quota")
-    expect(Object.keys(CodebuddyQuota.methods)).toEqual(["read", "login", "config"])
+    expect(Object.keys(CodebuddyQuota.methods)).toEqual([
+      "read", "login", "config", "setConfig", "setModelMapping", "listUnmapped", "listModelsDev",
+    ])
   })
 
   it("config has no input keys and returns a required refreshMinutes number", () => {
@@ -64,5 +66,60 @@ describe("CodebuddyQuota contract", () => {
     }
     expect(login.input.required).toEqual(["site"])
     expect(Object.keys(login.output.properties).sort()).toEqual(["error", "ok"])
+  })
+})
+
+describe("settings RPC methods", () => {
+  type Schema = {
+    properties: Record<string, Record<string, unknown>>
+    required: string[]
+    additionalProperties: boolean
+  }
+  const m = (name: string) =>
+    CodebuddyQuota.methods[name as keyof typeof CodebuddyQuota.methods] as unknown as {
+      input: Schema
+      output: Schema
+    }
+
+  it("setConfig bounds refreshMinutes to 1..30 and returns ok/refreshMinutes/error", () => {
+    const s = m("setConfig")
+    const rm = s.input.properties.refreshMinutes
+    expect(rm.type).toBe("integer")
+    expect(rm.minimum).toBe(1)
+    expect(rm.maximum).toBe(30)
+    expect(s.input.required).toEqual(["refreshMinutes"])
+    expect(s.input.additionalProperties).toBe(false)
+    expect(Object.keys(s.output.properties).sort()).toEqual(["error", "ok", "refreshMinutes"])
+    expect(s.output.required.sort()).toEqual(["error", "ok", "refreshMinutes"])
+    expect(s.output.additionalProperties).toBe(false)
+  })
+
+  it("setModelMapping takes codebuddyId/provider/model and returns ok/error", () => {
+    const s = m("setModelMapping")
+    expect(Object.keys(s.input.properties).sort()).toEqual(["codebuddyId", "model", "provider"])
+    expect(s.input.required.sort()).toEqual(["codebuddyId", "model", "provider"])
+    expect(s.input.additionalProperties).toBe(false)
+    expect(Object.keys(s.output.properties).sort()).toEqual(["error", "ok"])
+    expect(s.output.additionalProperties).toBe(false)
+  })
+
+  it("listUnmapped takes an optional site and returns models of {id,name}", () => {
+    const s = m("listUnmapped")
+    expect(Object.keys(s.input.properties ?? {})).toEqual(["site"])
+    expect(s.input.required ?? []).toEqual([])
+    expect(s.input.additionalProperties).toBe(false)
+    const items = (s.output.properties.models as unknown as { items: Schema }).items
+    expect(Object.keys(items.properties).sort()).toEqual(["id", "name"])
+    expect(items.additionalProperties).toBe(false)
+  })
+
+  it("listModelsDev returns providers of {id, models of {id,name}}", () => {
+    const s = m("listModelsDev")
+    expect(Object.keys(s.input.properties ?? {})).toEqual([])
+    const items = (s.output.properties.providers as unknown as { items: Schema }).items
+    expect(Object.keys(items.properties).sort()).toEqual(["id", "models"])
+    const modelItems = (items.properties.models as unknown as { items: Schema }).items
+    expect(Object.keys(modelItems.properties).sort()).toEqual(["id", "name"])
+    expect(modelItems.additionalProperties).toBe(false)
   })
 })

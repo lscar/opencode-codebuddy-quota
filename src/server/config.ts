@@ -94,9 +94,7 @@ export const DEFAULT_CONFIG: QuotaConfig = {
     "grok-4.7": { provider: "xai", model: "grok-4.7" },
     "gemini-3.8-flash": { provider: "google", model: "gemini-3.8-flash" },
     "glm-5.3": { provider: "zhipuai", model: "glm-5.3" },
-    // models.dev's `zhipuai` provider has no glm-5.4 entry; only coding-plan
-    // resellers do. tencent-token-plan is the one carrying real per-token prices.
-    "glm-5.4": { provider: "tencent-token-plan", model: "glm-5.4" },
+    "glm-5.4": { provider: "zhipuai", model: "glm-5.4" },
     "glm-5.2": { provider: "zhipuai", model: "glm-5.2" },
     // moonshotai is the official vendor; wafer.ai resells kimi at skewed prices.
     "kimi-k3.1-pro": { provider: "moonshotai", model: "kimi-k3.1-pro" },
@@ -355,4 +353,95 @@ export function loadConfig(deps: LoadConfigDeps = {}): QuotaConfig {
     overwrite_config: overwrite ?? DEFAULT_CONFIG.overwrite_config,
     refresh_minutes: refreshMinutes(parsed.refresh_minutes) ?? DEFAULT_CONFIG.refresh_minutes,
   }
+}
+
+/** Injected seams for the settings write path; all optional. */
+export interface WriteConfigDeps {
+  configPath?: string
+  readFile?: (path: string) => string
+  writeFile?: (path: string, content: string) => void
+  mkdir?: (dir: string) => void
+  /** Whether the file exists; distinguishes "missing" from "unreadable" on a read failure. */
+  exists?: (path: string) => boolean
+}
+
+/** The outcome of a settings write: a failure carries a readable reason, never throws. */
+export interface WriteConfigResult {
+  ok: boolean
+  error?: string
+}
+
+/**
+ * Read the config file, let `mutate` change the one requested field, and write it
+ * back. Anything that could corrupt the user's file stops the write: an
+ * unparseable file, a failed read of an existing file, or a failed write. Only
+ * the fields `mutate` touches change; everything else survives byte-for-byte in
+ * value. A missing file starts from the defaults (with `plugin_version`, as
+ * `ensureConfigFile` writes) so the first settings write produces a complete file.
+ */
+/** The config file's shape: the typed settings plus the bookkeeping keys it also stores. */
+type ConfigFile = QuotaConfig & Record<string, unknown>
+
+function writeConfigField(
+  deps: WriteConfigDeps,
+  mutate: (cfg: ConfigFile) => ConfigFile,
+): WriteConfigResult {
+  const path = deps.configPath ?? configPath()
+  const read = deps.readFile ?? ((p: string) => readFileSync(p, "utf8"))
+  const write = deps.writeFile ?? ((p: string, c: string) => writeFileSync(p, c, "utf8"))
+  const mkdir = deps.mkdir ?? ((d: string) => { mkdirSync(d, { recursive: true }) })
+  const exists = deps.exists ?? existsSync
+
+  let base: ConfigFile
+  let text: string
+  try {
+    text = read(path)
+  } catch {
+    // Only a genuinely missing file may start from the defaults. A file that is
+    // there but unreadable (EACCES, lock, …) must never be silently overwritten.
+    if (exists(path)) return { ok: false, error: "cannot read config file" }
+    text = JSON.stringify({ plugin_version: pluginVersion() })
+  }
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(text)
+  } catch {
+    return { ok: false, error: "config file is not valid JSON" }
+  }
+  if (!isRecord(parsed)) return { ok: false, error: "config file is not a JSON object" }
+  // Keep every key the file already had (plugin_version, overwrite_config, …),
+  // layering the defaults underneath so a partial file loses nothing.
+  base = { ...DEFAULT_CONFIG, ...(parsed as ConfigFile) }
+
+  const next = mutate(base)
+  try {
+    mkdir(dirname(path))
+    write(path, `${JSON.stringify(next, null, 2)}\n`)
+    return { ok: true }
+  } catch (error) {
+    return { ok: false, error: String((error as Error)?.message ?? error) }
+  }
+}
+
+/** Write `refresh_minutes`; only an integer in 1..30 is accepted. */
+export function setRefreshMinutes(deps: WriteConfigDeps, value: number): WriteConfigResult {
+  if (refreshMinutes(value) === undefined) {
+    return { ok: false, error: "refresh_minutes must be an integer from 1 to 30" }
+  }
+  return writeConfigField(deps, (cfg) => ({ ...cfg, refresh_minutes: value }))
+}
+
+/** Add or replace one model's models.dev mapping; provider and model must be non-empty. */
+export function setModelMapping(
+  deps: WriteConfigDeps,
+  codebuddyId: string,
+  mapping: ModelMapping,
+): WriteConfigResult {
+  if (!codebuddyId || !mapping.provider || !mapping.model) {
+    return { ok: false, error: "codebuddyId, provider and model are all required" }
+  }
+  return writeConfigField(deps, (cfg) => ({
+    ...cfg,
+    models: { ...cfg.models, [codebuddyId]: mapping },
+  }))
 }

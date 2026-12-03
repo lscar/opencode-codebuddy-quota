@@ -8,7 +8,7 @@
     "glm-5.3": { "provider": "zhipuai", "model": "glm-5.3" },
     "glm-5.3-flash": { "provider": "zhipuai", "model": "glm-5.3-flash" },
     "glm-5.3-flashx": { "provider": "zhipuai", "model": "glm-5.3-flashx" },
-    "glm-5.4": { "provider": "tencent-token-plan", "model": "glm-5.4" },
+    "glm-5.4": { "provider": "zhipuai", "model": "glm-5.4" },
     "gpt-5.4": { "provider": "openai", "model": "gpt-5.4" },
     "gpt-5.5": { "provider": "openai", "model": "gpt-5.5" },
     "gpt-5.6-luna": { "provider": "openai", "model": "gpt-5.6-luna" },

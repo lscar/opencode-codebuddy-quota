@@ -2,8 +2,8 @@ import { existsSync, writeFileSync } from "node:fs"
 import { Plugin } from "@opencode/plugin"
 import { CodebuddyQuota } from "./rpc"
 import { PROXY_PORT, type Site } from "./src/shared"
-import { fetchCatalog } from "./src/server/catalog"
-import { ensureConfigFile, loadConfig, opencodeConfigPath, type QuotaConfig } from "./src/server/config"
+import { fetchCatalog, type CatalogModel } from "./src/server/catalog"
+import { ensureConfigFile, loadConfig, opencodeConfigPath, setModelMapping, setRefreshMinutes, type QuotaConfig } from "./src/server/config"
 import { writeProvider } from "./src/server/config-writer"
 import { clearLocalEmbedderMemo, createLocalEmbedder, type LocalEmbedding } from "./src/server/embedding-local"
 import { resolveEmbeddingMode } from "./src/server/embedding-mode"
@@ -160,11 +160,18 @@ export default Plugin.define({
 
     // GET /v2/models is generated locally from the same mapped catalog the
     // provider import uses, so the advertised ids match what OpenCode can call.
+    // The raw catalog per site is kept alongside so the settings page can list
+    // unmapped models without another network round trip.
+    const catalogBySite = new Map<Site, readonly CatalogModel[]>()
     const models = createModelsSource({
       loadConfig,
       readModelsDevCatalog,
       getAuth: (site) => store.get(site),
-      fetchCatalog,
+      fetchCatalog: async (args) => {
+        const catalog = await fetchCatalog(args)
+        catalogBySite.set(args.site, catalog)
+        return catalog
+      },
       buildModels,
       log,
     })
@@ -189,6 +196,7 @@ export default Plugin.define({
       }
       try {
         const catalog = await fetchCatalog({ site, auth })
+        catalogBySite.set(site, catalog)
         const models = buildModels({ catalog, config: deps.config, modelsDev: deps.modelsDev, log })
         if (models.length === 0) {
           log(`${site} catalog produced no models; skipping write`)
@@ -233,6 +241,11 @@ export default Plugin.define({
       log,
       refreshMinutes: config.refresh_minutes,
       rateLimitStore,
+      setRefreshMinutes: (value) => setRefreshMinutes({}, value),
+      setModelMapping: (id, mapping) => setModelMapping({}, id, mapping),
+      getCatalog: (site) => catalogBySite.get(site) ?? null,
+      readModelsDevCatalog,
+      loadConfig,
       afterLogin: async (site) => importSite(site, await importDeps()),
     })
     // Local reverse proxy: providers point here; the proxy injects the current

@@ -58,6 +58,24 @@ function dedupeNames(models: readonly ImportedModel[], credits: ReadonlyMap<stri
   })
 }
 
+/**
+ * The catalog models that have no models.dev mapping and are not excluded, with
+ * the catalog's own (unstarred) names. The settings page offers to map these;
+ * `buildModels` marks the same set with a `*`. An excluded model is dropped from
+ * both — mapping one would never take effect, so offering it would mislead.
+ * Both read `Object.hasOwn` so a model id that collides with an
+ * `Object.prototype` key ("constructor") is never mistaken for mapped.
+ */
+export function unmappedModels(
+  catalog: readonly CatalogModel[],
+  config: QuotaConfig,
+): Array<{ id: string; name: string }> {
+  const excluded = new Set(config.excluded_models)
+  return catalog
+    .filter((model) => !excluded.has(model.id) && !Object.hasOwn(config.models, model.id))
+    .map((model) => ({ id: model.id, name: model.name }))
+}
+
 export function buildModels(deps: BuildModelsDeps): readonly ImportedModel[] {
   const { config, modelsDev, log } = deps
   const excluded = new Set(config.excluded_models)

@@ -6,6 +6,7 @@ import { QuotaDialog } from "./gui/dialog"
 import { formatPct, paceColor } from "./gui/pace"
 import { remainingPercent, remainingShare, type Quota } from "./gui/quota"
 import { createQuotaStore, HOVER_MIN_AGE_MS } from "./gui/store"
+import { registerSettings } from "./gui/settings"
 import dialogCss from "./gui/dialog.css?inline"
 
 export default Plugin.define({
@@ -124,5 +125,8 @@ export default Plugin.define({
         </button>
       ),
     })
+
+    // The settings page shares this store so a new interval retimes the capsule.
+    registerSettings(ctx, store)
   },
 })

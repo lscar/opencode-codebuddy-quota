@@ -111,6 +111,93 @@ export const CodebuddyQuota = Rpc.define({
         additionalProperties: false,
       },
     },
+    setConfig: {
+      input: {
+        type: "object",
+        properties: { refreshMinutes: { type: "integer", minimum: 1, maximum: 30 } },
+        required: ["refreshMinutes"],
+        additionalProperties: false,
+      },
+      output: {
+        type: "object",
+        properties: {
+          ok: { type: "boolean" },
+          refreshMinutes: { type: "number" },
+          error: nullableString,
+        },
+        required: ["ok", "refreshMinutes", "error"],
+        additionalProperties: false,
+      },
+    },
+    setModelMapping: {
+      input: {
+        type: "object",
+        properties: {
+          codebuddyId: { type: "string" },
+          provider: { type: "string" },
+          model: { type: "string" },
+        },
+        required: ["codebuddyId", "provider", "model"],
+        additionalProperties: false,
+      },
+      output: {
+        type: "object",
+        properties: { ok: { type: "boolean" }, error: nullableString },
+        required: ["ok", "error"],
+        additionalProperties: false,
+      },
+    },
+    listUnmapped: {
+      input: { type: "object", properties: { site: siteEnum }, additionalProperties: false },
+      output: {
+        type: "object",
+        properties: {
+          models: {
+            type: "array",
+            items: {
+              type: "object",
+              properties: { id: { type: "string" }, name: { type: "string" } },
+              required: ["id", "name"],
+              additionalProperties: false,
+            },
+          },
+        },
+        required: ["models"],
+        additionalProperties: false,
+      },
+    },
+    listModelsDev: {
+      input: { type: "object", additionalProperties: false },
+      output: {
+        type: "object",
+        properties: {
+          /** Providers the user already maps to; the picker always offers these too. */
+          usedProviders: { type: "array", items: { type: "string" } },
+          providers: {
+            type: "array",
+            items: {
+              type: "object",
+              properties: {
+                id: { type: "string" },
+                models: {
+                  type: "array",
+                  items: {
+                    type: "object",
+                    properties: { id: { type: "string" }, name: { type: "string" } },
+                    required: ["id", "name"],
+                    additionalProperties: false,
+                  },
+                },
+              },
+              required: ["id", "models"],
+              additionalProperties: false,
+            },
+          },
+        },
+        required: ["usedProviders", "providers"],
+        additionalProperties: false,
+      },
+    },
   },
   events: {},
 })

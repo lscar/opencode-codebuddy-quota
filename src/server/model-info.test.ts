@@ -1,7 +1,7 @@
 import { describe, expect, it } from "bun:test"
 import type { CatalogModel } from "./catalog"
 import { DEFAULT_CONFIG } from "./config"
-import { buildModels } from "./model-info"
+import { buildModels, unmappedModels } from "./model-info"
 import type { ModelsDevCatalog } from "./pricing"
 
 const model = (id: string, name: string, credits: number | null): CatalogModel => ({
@@ -200,5 +200,29 @@ describe("buildModels", () => {
   it("sorts the result by model id", () => {
     const ids = run().map((m) => m.id)
     expect(ids).toEqual([...ids].sort())
+  })
+})
+
+describe("unmappedModels", () => {
+  it("returns only the ids with no mapping, using the catalog's own name", () => {
+    const c = [model("glm-5.3-flash", "GLM-5.3-Flash", 0.08), model("brand-new", "Brand New", 0)]
+    const out = unmappedModels(c, DEFAULT_CONFIG)
+    expect(out).toEqual([{ id: "brand-new", name: "Brand New" }])
+  })
+
+  it("does not mistake Object.prototype keys for mappings", () => {
+    const c = [model("constructor", "Ctor", 0)]
+    expect(unmappedModels(c, DEFAULT_CONFIG)).toEqual([{ id: "constructor", name: "Ctor" }])
+  })
+
+  it("returns an empty list when every model is mapped", () => {
+    const c = [model("glm-5.3-flash", "GLM-5.3-Flash", 0.08)]
+    expect(unmappedModels(c, DEFAULT_CONFIG)).toEqual([])
+  })
+
+  it("drops excluded models even when they have no mapping", () => {
+    // hy3 and space-bunny are in DEFAULT_CONFIG.excluded_models.
+    const c = [model("hy3", "Hy3", 0), model("space-bunny", "Space-Bunny", 0.08), model("brand-new", "Brand New", 0)]
+    expect(unmappedModels(c, DEFAULT_CONFIG)).toEqual([{ id: "brand-new", name: "Brand New" }])
   })
 })

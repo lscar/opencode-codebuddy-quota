@@ -22,6 +22,33 @@ describe("parseUnlockAt", () => {
   it("returns null when no time can be parsed", () => {
     expect(parseUnlockAt(null, "rate limit exceeded", 1000)).toBeNull()
   })
+
+  it("parses an absolute UTC+8 reset time from the upstream message", () => {
+    const msg =
+      "usage exceeds frequency limit, but don't worry, your usage will reset at 2026-12-03 14:38:30 UTC+8, alternatively, you can switch to the other models to continue using it."
+    expect(parseUnlockAt(null, msg, 1000)).toBe(Date.parse("2026-12-03T14:38:30+08:00"))
+  })
+
+  it("parses an absolute reset time with a negative offset", () => {
+    expect(parseUnlockAt(null, "reset at 2026-12-03 14:38:30 UTC-5", 1000)).toBe(
+      Date.parse("2026-12-03T14:38:30-05:00"),
+    )
+  })
+
+  it("parses an absolute reset time with UTC+0", () => {
+    expect(parseUnlockAt(null, "your usage will reset at 2026-12-03 06:38:30 UTC+0", 1000)).toBe(
+      Date.parse("2026-12-03T06:38:30Z"),
+    )
+  })
+
+  it("prefers retry-after over an absolute time in the message", () => {
+    expect(parseUnlockAt("120", "reset at 2026-12-03 14:38:30 UTC+8", 1000)).toBe(121000)
+  })
+
+  it("prefers an absolute time over a relative phrase when both appear", () => {
+    const msg = "retry in 5 minutes, your usage will reset at 2026-12-03 14:38:30 UTC+8"
+    expect(parseUnlockAt(null, msg, 1000)).toBe(Date.parse("2026-12-03T14:38:30+08:00"))
+  })
 })
 
 describe("rate-limit store", () => {

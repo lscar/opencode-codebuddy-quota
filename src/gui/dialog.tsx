@@ -141,20 +141,14 @@ export function QuotaDialog(props: QuotaDialogProps): JSX.Element {
 
   const rateCard = (r: RateLimitInfo, isCurrent: boolean): JSX.Element => (
     <div
-      class={isCurrent ? "cq-rl-alert" : "cq-rl-normal"}
-      style={{
-        padding: "10px 12px", "border-radius": "9px", "font-size": "12px",
-        "line-height": "1.6", "margin-bottom": "8px",
-        border: isCurrent ? "1px dashed rgba(255,122,122,.55)" : "1px solid rgba(139,148,158,.35)",
-        background: isCurrent ? "rgba(255,122,122,.10)" : "rgba(255,184,77,.08)",
-        color: isCurrent ? "#ffd5d5" : "var(--sub, #aab3c6)",
-      }}
+      class={isCurrent ? "cq-rl-card cq-rl-alert" : "cq-rl-card cq-rl-normal"}
+      style={{ "margin-bottom": "8px" }}
     >
-      <div style={{ "font-weight": "700" }}>
+      <div class="cq-rl-head">
         {isCurrent ? `当前模型限流中 · ${r.model}` : `该站点有限流 · ${r.model}（非当前模型）`}
       </div>
-      <div>{countdown(r.unlockAt, nowMs())}</div>
-      <div style={{ "font-size": "10.5px", opacity: "0.72" }}>{r.message}</div>
+      <div class="cq-rl-countdown">{countdown(r.unlockAt, nowMs())}</div>
+      <div class="cq-rl-msg">{r.message}</div>
     </div>
   )
 

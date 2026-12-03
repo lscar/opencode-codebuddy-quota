@@ -139,9 +139,9 @@ describe("dialog theme-aware styling", () => {
   })
 
   it("uses the scoped cq- classes that the injected stylesheet targets", () => {
-    for (const cls of ["cq-tag", "cq-dot", "cq-amount", "cq-track", "cq-fill", "cq-hint", "cq-row", "cq-rl-alert", "cq-rl-normal"]) {
+    for (const cls of ["cq-tag", "cq-dot", "cq-amount", "cq-track", "cq-fill", "cq-hint", "cq-row", "cq-rl-card", "cq-rl-alert", "cq-rl-normal", "cq-rl-head", "cq-rl-countdown", "cq-rl-msg"]) {
       expect(css).toContain(`.${cls}`)
-      expect(tsx).toContain(`"${cls}"`)
+      expect(tsx).toContain(cls)
     }
   })
 })
