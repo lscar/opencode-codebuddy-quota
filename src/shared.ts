@@ -21,3 +21,12 @@ export interface SiteInfo {
   accounts: AccountBrief[]
   activeId: string | null
 }
+
+/** A rate-limit notice sent to the GUI: one per (site, model). */
+export interface RateLimitInfo {
+  site: Site
+  model: string
+  message: string
+  /** Epoch ms when the limit lifts, or null when unknown (cleared on success). */
+  unlockAt: number | null
+}

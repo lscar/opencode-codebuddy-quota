@@ -1,7 +1,8 @@
 import { describe, expect, it } from "bun:test"
 import { readFileSync } from "node:fs"
 import { join } from "node:path"
-import { freshness, paceHint, pctInt, timeMarkerLeft } from "./dialog-helpers"
+import { activeRateLimits, countdown, freshness, paceHint, pctInt, timeMarkerLeft } from "./dialog-helpers"
+import type { RateLimitInfo } from "../shared"
 import { normalizeQuota } from "./quota"
 import { formatCredits, formatPct, paceColor } from "./pace"
 
@@ -89,6 +90,42 @@ describe("dialog display helpers", () => {
   })
 })
 
+describe("rate-limit cards", () => {
+  const rl = (model: string, unlockAt: number | null): RateLimitInfo => ({
+    site: "intl", model, message: `${model} limited`, unlockAt,
+  })
+
+  it("picks the current model into current and keeps others separate", () => {
+    const { current, others } = activeRateLimits(
+      [rl("a", 1000), rl("b", 2000)], 0, "a",
+    )
+    expect(current?.model).toBe("a")
+    expect(others.map((x) => x.model)).toEqual(["b"])
+  })
+
+  it("filters expired entries and keeps unlockAt=null", () => {
+    const { current, others } = activeRateLimits(
+      [rl("expired", 500), rl("unknown", null)], 1000, "nobody",
+    )
+    expect(current).toBeUndefined()
+    expect(others.map((x) => x.model)).toEqual(["unknown"])
+  })
+
+  it("sorts by unlock time with unknown last", () => {
+    const { others } = activeRateLimits(
+      [rl("late", 3000), rl("unknown", null), rl("soon", 1000)], 0, "nobody",
+    )
+    expect(others.map((x) => x.model)).toEqual(["soon", "late", "unknown"])
+  })
+
+  it("renders a countdown consistent with the mockup copy", () => {
+    // 12:00:00 local, plus 2m5s → 12:02:05
+    const now = new Date(2026, 0, 1, 12, 0, 0).getTime()
+    expect(countdown(now + 125_000, now)).toBe("约 2 分 5 秒后解除（12:02 解除）")
+    expect(countdown(null, now)).toBe("解除时间未知，请稍后重试（成功请求后自动消失）")
+  })
+})
+
 describe("dialog theme-aware styling", () => {
   const here = import.meta.dir
   const css = readFileSync(join(here, "dialog.css"), "utf8")
@@ -102,7 +139,7 @@ describe("dialog theme-aware styling", () => {
   })
 
   it("uses the scoped cq- classes that the injected stylesheet targets", () => {
-    for (const cls of ["cq-tag", "cq-dot", "cq-amount", "cq-track", "cq-fill", "cq-hint", "cq-row"]) {
+    for (const cls of ["cq-tag", "cq-dot", "cq-amount", "cq-track", "cq-fill", "cq-hint", "cq-row", "cq-rl-alert", "cq-rl-normal"]) {
       expect(css).toContain(`.${cls}`)
       expect(tsx).toContain(`"${cls}"`)
     }

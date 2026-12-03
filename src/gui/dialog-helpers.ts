@@ -1,3 +1,4 @@
+import type { RateLimitInfo } from "../shared"
 import { signedPp } from "./pace"
 import type { Quota } from "./quota"
 
@@ -18,6 +19,38 @@ export const paceHint = (diff: number | null): string => {
   if (diff === null || !Number.isFinite(diff)) return ""
   const dir = diff >= 0 ? "慢于" : "快于"
   return ` · ${dir}时间 ${signedPp(Math.abs(diff))}`
+}
+
+/**
+ * Split the active limits for one site into the current model's card (if the
+ * selected model is limited) and the rest. Expired entries are dropped here so
+ * the ticking clock hides them; a `null` unlock time stays until a successful
+ * request clears it server-side. Both `current` and `others` are disjoint.
+ */
+export function activeRateLimits(
+  rateLimits: RateLimitInfo[],
+  now: number,
+  currentModel: string | undefined,
+): { current: RateLimitInfo | undefined; others: RateLimitInfo[] } {
+  const active = rateLimits
+    .filter((r) => r.unlockAt === null || r.unlockAt > now)
+    .sort((a, b) => (a.unlockAt ?? Infinity) - (b.unlockAt ?? Infinity))
+  const current = currentModel ? active.find((r) => r.model === currentModel) : undefined
+  const others = active.filter((r) => r.model !== currentModel)
+  return { current, others }
+}
+
+/** Countdown copy matching the mockup; null unlock time uses the fallback text. */
+export function countdown(unlockAt: number | null, now: number): string {
+  if (unlockAt === null) return "解除时间未知，请稍后重试（成功请求后自动消失）"
+  const total = Math.max(0, Math.ceil((unlockAt - now) / 1000))
+  const min = Math.floor(total / 60)
+  const sec = total % 60
+  const body = min > 0 ? `${min} 分 ${sec} 秒` : `${sec} 秒`
+  const hh = new Date(unlockAt).getHours()
+  const mm = new Date(unlockAt).getMinutes()
+  const at = `${String(hh).padStart(2, "0")}:${String(mm).padStart(2, "0")}`
+  return `约 ${body}后解除（${at} 解除）`
 }
 
 export function freshness(q: Quota): { text: string; color: string } {

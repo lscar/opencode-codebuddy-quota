@@ -50,6 +50,7 @@ export default Plugin.define({
             <QuotaDialog
               quota={live()}
               ui={ctx.ui}
+              currentModel={ctx.screen.current()?.composer.model()?.modelID}
               onRefresh={(site) => store.refresh({ force: true, site })}
               onLogin={(site) => store.login(site)}
               close={dialog.close}

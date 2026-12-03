@@ -52,6 +52,39 @@ describe("normalizeQuota", () => {
     expect(normalizeQuota("<html>401</html>", { now: 0 }).status).toBe("error")
   })
 
+  it("reads rateLimits, dropping malformed entries", () => {
+    const v = q({
+      rateLimits: [
+        { site: "intl", model: "deepseek-v4-pro", message: "rate limited", unlockAt: 123 },
+        { site: "elsewhere", model: "x", message: "x", unlockAt: null },
+        { site: "cn", model: "missing-message", unlockAt: 1 },
+        { site: "cn", model: "ok", message: "ok", unlockAt: null },
+      ],
+    })
+    expect(v.rateLimits).toEqual([
+      { site: "intl", model: "deepseek-v4-pro", message: "rate limited", unlockAt: 123 },
+      { site: "cn", model: "ok", message: "ok", unlockAt: null },
+    ])
+  })
+
+  it("defaults rateLimits to an empty array when absent", () => {
+    expect(q().rateLimits).toEqual([])
+  })
+
+  it("keeps rateLimits on the ok:false early return", () => {
+    const rateLimits = [{ site: "cn" as const, model: "m", message: "limited", unlockAt: 999 }]
+    const v = normalizeQuota({ ok: false, rateLimits, error: "no key" }, { now: 0 })
+    expect(v.status).toBe("error")
+    expect(v.rateLimits).toEqual(rateLimits)
+  })
+
+  it("keeps rateLimits on the unusable-numbers early return", () => {
+    const rateLimits = [{ site: "cn" as const, model: "m", message: "limited", unlockAt: 999 }]
+    const v = q({ total: 0, rateLimits })
+    expect(v.status).toBe("error")
+    expect(v.rateLimits).toEqual(rateLimits)
+  })
+
   it("keeps the previous reading when the payload is unusable", () => {
     const previous = q()
     const v = normalizeQuota(null, { now: 0, fallback: previous })

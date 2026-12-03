@@ -72,6 +72,14 @@
   box-shadow: inset 0 1px 0 color-mix(in oklab, currentColor 12%, transparent);
 }
 
+/* Rate-limit notices — the current model's card is a red alert, others are calm. */
+.cq-rl-alert {
+  box-shadow: inset 0 1px 0 color-mix(in oklab, #ff7a7a 18%, transparent);
+}
+.cq-rl-normal {
+  box-shadow: inset 0 1px 0 color-mix(in oklab, currentColor 8%, transparent);
+}
+
 /* Detail rows — soften the separators, keep numbers crisp. */
 .cq-row {
   border-bottom: 1px solid color-mix(in oklab, currentColor 14%, transparent);

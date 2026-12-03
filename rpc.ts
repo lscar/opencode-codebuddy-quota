@@ -68,6 +68,21 @@ export const CodebuddyQuota = Rpc.define({
           // Which site these numbers belong to, and both sites' availability.
           site: siteEnum,
           sites: { type: "array", items: siteInfoSchema },
+          // Active model-level rate limits for this site (empty when none).
+          rateLimits: {
+            type: "array",
+            items: {
+              type: "object",
+              properties: {
+                site: siteEnum,
+                model: { type: "string" },
+                message: { type: "string" },
+                unlockAt: nullableNumber,
+              },
+              required: ["site", "model", "message", "unlockAt"],
+              additionalProperties: false,
+            },
+          },
         },
         required: ["ok", "stale", "cached", "site", "sites"],
         additionalProperties: false,

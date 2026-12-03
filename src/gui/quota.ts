@@ -1,4 +1,4 @@
-import type { Site, SiteInfo } from "../shared"
+import type { RateLimitInfo, Site, SiteInfo } from "../shared"
 
 export type QuotaStatus = "ok" | "cached" | "stale" | "error"
 
@@ -19,6 +19,8 @@ export interface Quota {
   /** Age of the numbers in whole seconds, as the server counted it. */
   ageSeconds: number | null
   error: string | null
+  /** Active model-level limits for the current site. */
+  rateLimits: RateLimitInfo[]
 }
 
 export interface NormalizeContext {
@@ -52,7 +54,7 @@ const DEFAULT_SITES: SiteInfo[] = [
   { site: "intl", available: false, accounts: [], activeId: null },
 ]
 
-function empty(status: QuotaStatus, error: string | null): Quota {
+function empty(status: QuotaStatus, error: string | null, rateLimits: RateLimitInfo[] = []): Quota {
   return {
     status,
     site: "cn",
@@ -69,6 +71,7 @@ function empty(status: QuotaStatus, error: string | null): Quota {
     fetchedAt: null,
     ageSeconds: null,
     error,
+    rateLimits,
   }
 }
 
@@ -86,6 +89,26 @@ function timeProgress(
   return round2(Math.min(100, Math.max(0, pct)))
 }
 
+/** Keep only well-formed rate-limit notices from the wire. */
+function readRateLimits(value: unknown): RateLimitInfo[] {
+  if (!Array.isArray(value)) return []
+  const out: RateLimitInfo[] = []
+  for (const item of value) {
+    if (!item || typeof item !== "object") continue
+    const r = item as Record<string, unknown>
+    if (r.site !== "cn" && r.site !== "intl") continue
+    if (typeof r.model !== "string" || typeof r.message !== "string") continue
+    if (r.unlockAt !== null && (typeof r.unlockAt !== "number" || !Number.isFinite(r.unlockAt))) continue
+    out.push({
+      site: r.site,
+      model: r.model,
+      message: r.message,
+      unlockAt: r.unlockAt as number | null,
+    })
+  }
+  return out
+}
+
 export function normalizeQuota(payload: unknown, ctx: NormalizeContext): Quota {
   /**
    * `keepFallback` separates two different failures:
@@ -93,9 +116,14 @@ export function normalizeQuota(payload: unknown, ctx: NormalizeContext): Quota {
    *   must not be dressed up as merely stale, so the fallback is dropped;
    * - the answer arrived but is unusable — the numbers are bad, not the line,
    *   so the last good reading still describes the quota.
+   *
+   * `rateLimits` is an explicit argument (not a closure read) so the early
+   * return below cannot hit a temporal dead zone.
    */
-  const unusable = (error: string, keepFallback: boolean): Quota =>
-    keepFallback && ctx.fallback ? { ...ctx.fallback, status: "stale", error } : empty("error", error)
+  const unusable = (error: string, keepFallback: boolean, rateLimits: RateLimitInfo[]): Quota =>
+    keepFallback && ctx.fallback
+      ? { ...ctx.fallback, status: "stale", error, rateLimits }
+      : empty("error", error, rateLimits)
 
   if (typeof payload !== "object" || payload === null) {
     return unusable(
@@ -103,19 +131,21 @@ export function normalizeQuota(payload: unknown, ctx: NormalizeContext): Quota {
         ? `unexpected response: ${payload.slice(0, 80)}`
         : "empty response",
       true,
+      [],
     )
   }
 
   const data = payload as Record<string, unknown>
+  const rateLimits = readRateLimits(data.rateLimits)
   const error = typeof data.error === "string" ? data.error : null
 
-  if (data.ok !== true) return unusable(error ?? "quota service reported no reading", false)
+  if (data.ok !== true) return unusable(error ?? "quota service reported no reading", false, rateLimits)
 
   const total = num(data.total)
   const used = num(data.used)
   const remaining = num(data.remaining)
   if (total === null || total <= 0 || used === null || remaining === null) {
-    return unusable(error ?? "payload is missing a usable total/used/remaining", true)
+    return unusable(error ?? "payload is missing a usable total/used/remaining", true, rateLimits)
   }
 
   const cycleStart = typeof data.cycleStart === "string" ? data.cycleStart : null
@@ -169,6 +199,7 @@ export function normalizeQuota(payload: unknown, ctx: NormalizeContext): Quota {
     fetchedAt,
     ageSeconds: ageSeconds === null ? null : Math.round(ageSeconds),
     error: error ?? null,
+    rateLimits,
   }
 }
 

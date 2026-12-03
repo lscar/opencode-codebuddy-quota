@@ -2,6 +2,7 @@ import { describe, expect, it } from "bun:test"
 import { makeRpcHandlers } from "./src/server/rpc-handlers"
 import type { TokenStore, TokenCache } from "./src/server/token-store"
 import type { QuotaSource, Reading } from "./src/server/quota-source"
+import type { RateLimitStore } from "./src/server/rate-limit-store"
 import type { Site } from "./src/shared"
 
 const reading = (): Reading => ({
@@ -110,6 +111,32 @@ describe("RPC handler assembly", () => {
     const out = await handlers.read({ site: "cn" }, { signal: new AbortController().signal })
     expect(out.ok).toBe(true)
     expect(out.sites.find((s) => s.site === "cn")?.available).toBe(true) // H1: not "needs login"
+  })
+
+  it("exposes rate limits for the requested site, projected to the 4-field wire shape", async () => {
+    const rateLimitStore: RateLimitStore = {
+      record: () => {}, clear: () => {},
+      list: (site) => [
+        {
+          site, model: "deepseek-v4-pro", message: "rate limited", unlockAt: 123,
+          retryAfter: "120", at: 1,
+        },
+      ],
+    }
+    const handlers = makeRpcHandlers({
+      store: fakeStore(), source: fakeSource(), log: () => {}, rateLimitStore,
+    })
+    const out = await handlers.read({ site: "intl" }, { signal: new AbortController().signal })
+    expect(out.rateLimits).toEqual([
+      { site: "intl", model: "deepseek-v4-pro", message: "rate limited", unlockAt: 123 },
+    ])
+    expect(Object.keys(out.rateLimits[0]).sort()).toEqual(["message", "model", "site", "unlockAt"])
+  })
+
+  it("returns an empty rateLimits array when no store is injected", async () => {
+    const handlers = makeRpcHandlers({ store: fakeStore(), source: fakeSource(), log: () => {} })
+    const out = await handlers.read({}, { signal: new AbortController().signal })
+    expect(out.rateLimits).toEqual([])
   })
 
   it("passes the caller's abort signal through to the source", async () => {

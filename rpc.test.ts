@@ -44,8 +44,14 @@ describe("CodebuddyQuota contract", () => {
     expect(out.required).toContain("site")
     expect(out.required).toContain("sites")
     expect(Object.keys(out.properties).sort()).toEqual([
-      "ageSeconds", "cached", "cycleEnd", "cycleStart", "error", "fetchedAt", "ok", "remaining", "resetAt", "site", "sites", "stale", "total", "used",
+      "ageSeconds", "cached", "cycleEnd", "cycleStart", "error", "fetchedAt", "ok", "rateLimits", "remaining", "resetAt", "site", "sites", "stale", "total", "used",
     ])
+    const rateLimits = out.properties.rateLimits as unknown as {
+      items: { required: string[]; properties: Record<string, unknown>; additionalProperties: boolean }
+    }
+    expect(rateLimits.items.additionalProperties).toBe(false)
+    expect(rateLimits.items.required).toEqual(["site", "model", "message", "unlockAt"])
+    expect(Object.keys(rateLimits.items.properties).sort()).toEqual(["message", "model", "site", "unlockAt"])
     const sites = out.properties.sites as unknown as { items: { required: string[]; properties: Record<string, unknown> } }
     expect(sites.items.required).toEqual(["site", "available", "accounts", "activeId"])
     expect(Object.keys(sites.items.properties).sort()).toEqual(["accounts", "activeId", "available", "site"])

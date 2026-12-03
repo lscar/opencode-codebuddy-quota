@@ -1,6 +1,7 @@
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http"
 import type { Site } from "../shared"
 import { createLocalEmbedder, isLocalModel, routeEmbedding, type LocalEmbedding } from "./embedding-local"
+import type { RateLimitStore } from "./rate-limit-store"
 import { apiHeaders, channelHeaders } from "./headers"
 import { SITE_ENDPOINTS } from "./login"
 import type { ModelsListResponse } from "./models-endpoint"
@@ -115,6 +116,26 @@ export interface ProxyResponse {
   end(chunk?: string | Uint8Array): void
 }
 
+/**
+ * Pull a human-readable upstream message from a 429 body. `normalized` is the
+ * rewritten OpenAI error (null when the body was already OpenAI-shaped or bad);
+ * fall back through the raw text so the notice always carries a string.
+ */
+function extractErrorMessage(normalized: string | null, text: string): string {
+  if (normalized) {
+    try {
+      const m = (JSON.parse(normalized) as { error?: { message?: unknown } }).error?.message
+      if (typeof m === "string" && m !== "") return m
+    } catch { /* fall through */ }
+  }
+  try {
+    const parsed = JSON.parse(text) as { error?: { message?: unknown }; msg?: unknown }
+    if (typeof parsed?.error?.message === "string" && parsed.error.message !== "") return parsed.error.message
+    if (typeof parsed?.msg === "string" && parsed.msg !== "") return parsed.msg
+  } catch { /* fall through */ }
+  return text || "HTTP 429"
+}
+
 export interface HandleRequestDeps {
   store: TokenStore
   fetchImpl?: typeof fetch
@@ -136,6 +157,8 @@ export interface HandleRequestDeps {
   embeddingTimeoutMs?: number
   /** Configured backend for embeddings; absent keeps the legacy body-prefix routing. */
   embeddingMode?: "cloud" | "local"
+  /** Optional best-effort recorder of model-level 429 limits. */
+  rateLimitStore?: RateLimitStore
 }
 
 /** Emit OpenAI's error envelope, not a stack trace or a gateway-specific body. */
@@ -320,6 +343,12 @@ export async function handleRequest(
   const readBody = deps.readBody ?? (() => Promise.resolve(""))
   // Read once: `readBody` is an injectable seam and need not be replayable.
   const raw = await readBody(req)
+  // The model id identifies the rate-limit bucket; absent on non-chat/malformed bodies.
+  let chatModel: string | undefined
+  try {
+    const parsed = JSON.parse(raw) as { model?: unknown }
+    if (typeof parsed?.model === "string" && parsed.model !== "") chatModel = parsed.model
+  } catch { /* not a JSON chat body */ }
   const isEmbeddings = pathAfterV2 === EMBEDDINGS_PATH
   // A local-mode embedding (configured, or a legacy `Xenova/*` body id) runs
   // in-process, so it must return before the upstream fetch and before any auth
@@ -441,6 +470,12 @@ export async function handleRequest(
   // Plain OpenAI clients expect a single JSON object. Upstream errors are never
   // aggregated; a chat error that is a JSON envelope gets normalized below so
   // clients can read the real reason instead of the HTTP status phrase.
+  // A successful chat request clears any prior limit for this (site, model) —
+  // covers both the streaming and aggregate paths, and never runs for a 429.
+  if (isChat && upstream.ok && chatModel) {
+    try { deps.rateLimitStore?.clear(site, chatModel) } catch { /* best-effort */ }
+  }
+
   const isAggregate = !wantsStream && upstream.ok && isChat
   if (isAggregate) {
     // Aggregate through a reader rather than `text()`: a client that walks away
@@ -473,6 +508,35 @@ export async function handleRequest(
     deps.log?.(
       `upstream ${upstream.status}: the shared gateway may hold a stale credential from the first plugin instance; restart OpenCode or re-login to refresh it`,
     )
+  }
+
+  // 429 chat errors: record the model-level limit (best-effort) and rewrite the
+  // body so the client sees the upstream reason. `text()` is read exactly once —
+  // both the recorder and the response rewrite reuse it.
+  if (isChat && upstream.status === 429) {
+    const text = await upstream.text()
+    if (deps.signal?.aborted) return
+    const ct = upstream.headers.get("content-type")
+    const normalized = isJsonContentType(ct) ? normalizeUpstreamError(429, ct, text) : null
+    if (chatModel) {
+      try {
+        deps.rateLimitStore?.record(site, chatModel, {
+          message: extractErrorMessage(normalized, text),
+          retryAfter: upstream.headers.get("retry-after"),
+          at: Date.now(),
+        })
+      } catch { /* rate-limit notice is best-effort */ }
+    }
+    copyHeaders(upstream.headers, res)
+    if (normalized !== null) {
+      res.setHeader("Content-Type", "application/json; charset=utf-8")
+      res.status(429)
+      res.end(normalized)
+      return
+    }
+    res.status(429)
+    res.end(text)
+    return
   }
 
   // Side effect only for chat errors: the AI SDK derives `error.message` from an
@@ -548,6 +612,7 @@ export function createProxy(deps: {
   createLocalEmbedder?: (modelId?: string) => LocalEmbedding
   embeddingTimeoutMs?: number
   embeddingMode?: "cloud" | "local"
+  rateLimitStore?: RateLimitStore
   listenOptions?: ListenOptions
 }): ProxyServer {
   const server = createServer((incoming: IncomingMessage, outgoing: ServerResponse) => {
@@ -602,6 +667,7 @@ export function createProxy(deps: {
           createLocalEmbedder: deps.createLocalEmbedder,
           embeddingTimeoutMs: deps.embeddingTimeoutMs,
           embeddingMode: deps.embeddingMode,
+          rateLimitStore: deps.rateLimitStore,
         },
       ).catch(() => {
         if (controller.signal.aborted) return

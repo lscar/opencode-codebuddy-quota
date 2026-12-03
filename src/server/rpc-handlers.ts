@@ -1,9 +1,10 @@
-import type { Site } from "../shared"
+import type { RateLimitInfo, Site } from "../shared"
 import { createLoginGate, type LoginGate } from "./login-gate"
 import { getAuthState, openBrowser, pollToken, type SiteAuth } from "./login"
 import { resolveSite } from "./site-select"
 import { siteInfo } from "./site-state"
 import type { TokenStore } from "./token-store"
+import type { RateLimitStore } from "./rate-limit-store"
 import type { QuotaSource, Reading } from "./quota-source"
 import { toWireReading, type WireReading } from "./wire"
 
@@ -29,6 +30,8 @@ export interface HandlerDeps {
   afterLogin?: (site: Site) => Promise<void>
   /** Background refresh interval in minutes; optional so existing callers need not set it. */
   refreshMinutes?: number
+  /** Best-effort source of model-level rate limits; absent yields an empty list. */
+  rateLimitStore?: RateLimitStore
 }
 
 /**
@@ -56,7 +59,12 @@ export function makeRpcHandlers(deps: HandlerDeps): RpcHandlers {
       // Read the cache AFTER the refresh so a rotated token cannot leave a
       // stale "needs login" tag next to freshly returned numbers.
       const state = deps.store.all()
-      return toWireReading(reading, { site, sites: siteInfo(state, (s) => deps.store.refreshFailed(s)).sites })
+      // Project to the 4-field wire shape so `additionalProperties:false` in the
+      // RPC schema stays satisfied (the store also keeps retryAfter/at internally).
+      const rateLimits: RateLimitInfo[] = (deps.rateLimitStore?.list(site) ?? []).map(
+        ({ site: s, model, message, unlockAt }) => ({ site: s, model, message, unlockAt }),
+      )
+      return toWireReading(reading, { site, sites: siteInfo(state, (s) => deps.store.refreshFailed(s)).sites }, rateLimits)
     },
     async config() {
       return { refreshMinutes: deps.refreshMinutes ?? 10 }

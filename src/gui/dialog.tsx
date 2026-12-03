@@ -1,16 +1,18 @@
 import type { JSX } from "solid-js"
-import { createSignal, onMount } from "solid-js"
+import { createSignal, onCleanup, onMount } from "solid-js"
 import type { Ui } from "@opencode/plugin/gui"
-import type { Site, SiteInfo } from "../shared"
+import type { RateLimitInfo, Site, SiteInfo } from "../shared"
 import { formatCredits, paceColor, paceLabel, type PaceLabel } from "./pace"
 import type { Quota } from "./quota"
-import { freshness, paceHint, pctInt, timeMarkerLeft } from "./dialog-helpers"
+import { activeRateLimits, countdown, freshness, paceHint, pctInt, timeMarkerLeft } from "./dialog-helpers"
 
 export interface QuotaDialogProps {
   quota: Quota
   onRefresh: (site?: Site) => Promise<void>
   onLogin: (site: Site) => Promise<boolean>
   close: () => void
+  /** The model selected in the composer, used to pin the current model's limit card. */
+  currentModel?: string
   /** Only the two host components the dialog draws with. */
   ui: Pick<Ui, "Dialog" | "Button">
 }
@@ -58,6 +60,11 @@ export function QuotaDialog(props: QuotaDialogProps): JSX.Element {
   const fresh = () => freshness(q())
   const [busy, setBusy] = createSignal(false)
   const [logging, setLogging] = createSignal<Site | null>(null)
+  // Ticks once a second so countdowns advance and expired cards disappear on time.
+  const [nowMs, setNowMs] = createSignal(Date.now())
+  const timer = setInterval(() => setNowMs(Date.now()), 1000)
+  onCleanup(() => clearInterval(timer))
+  const active = () => activeRateLimits(q().rateLimits, nowMs(), props.currentModel)
 
   const refresh = async (s?: Site) => {
     if (busy()) return
@@ -132,11 +139,40 @@ export function QuotaDialog(props: QuotaDialogProps): JSX.Element {
     )
   }
 
+  const rateCard = (r: RateLimitInfo, isCurrent: boolean): JSX.Element => (
+    <div
+      class={isCurrent ? "cq-rl-alert" : "cq-rl-normal"}
+      style={{
+        padding: "10px 12px", "border-radius": "9px", "font-size": "12px",
+        "line-height": "1.6", "margin-bottom": "8px",
+        border: isCurrent ? "1px dashed rgba(255,122,122,.55)" : "1px solid rgba(139,148,158,.35)",
+        background: isCurrent ? "rgba(255,122,122,.10)" : "rgba(255,184,77,.08)",
+        color: isCurrent ? "#ffd5d5" : "var(--sub, #aab3c6)",
+      }}
+    >
+      <div style={{ "font-weight": "700" }}>
+        {isCurrent ? `当前模型限流中 · ${r.model}` : `该站点有限流 · ${r.model}（非当前模型）`}
+      </div>
+      <div>{countdown(r.unlockAt, nowMs())}</div>
+      <div style={{ "font-size": "10.5px", opacity: "0.72" }}>{r.message}</div>
+    </div>
+  )
+
   const body = () => (
     <div style={{ "min-width": "340px" }}>
       <div style={{ display: "flex", gap: "4px", "margin-bottom": "10px" }}>
         {sites().map(tag)}
       </div>
+      {(() => {
+        const { current, others } = active()
+        if (!current && others.length === 0) return null
+        return (
+          <div style={{ "margin-bottom": "12px" }}>
+            {current && rateCard(current, true)}
+            {others.map((r) => rateCard(r, false))}
+          </div>
+        )
+      })()}
       <div style={{ display: "flex", "align-items": "center", gap: "6px", "font-size": "10px",
         color: fresh().color, "margin-bottom": "12px" }}>
         <span class="cq-dot" style={{ width: "6px", height: "6px", "border-radius": "50%", background: fresh().color }} />

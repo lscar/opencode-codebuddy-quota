@@ -20,6 +20,7 @@ import type { ModelsDevCatalog } from "./src/server/pricing"
 import { latestTaggedVersion } from "./src/server/package-version"
 import { createProxy } from "./src/server/proxy"
 import { createQuotaSource } from "./src/server/quota-source"
+import { createRateLimitStore } from "./src/server/rate-limit-store"
 import { makeRpcHandlers } from "./src/server/rpc-handlers"
 import { anySignal, timeoutSignal } from "./src/server/signal"
 import { createTokenStore } from "./src/server/token-store"
@@ -125,6 +126,8 @@ export default Plugin.define({
     // Restore both sites' credentials from the plugin-owned cache; no CLI auth
     // file is read, and no token ever reaches the GUI.
     const store = createTokenStore()
+    // One shared store: the proxy records 429s and the read handler exposes them.
+    const rateLimitStore = createRateLimitStore()
 
     const source = createQuotaSource({
       readForSite: (site, signal) => {
@@ -229,6 +232,7 @@ export default Plugin.define({
       source,
       log,
       refreshMinutes: config.refresh_minutes,
+      rateLimitStore,
       afterLogin: async (site) => importSite(site, await importDeps()),
     })
     // Local reverse proxy: providers point here; the proxy injects the current
@@ -246,6 +250,7 @@ export default Plugin.define({
           createServer: () =>
             createProxy({
               store, log, models, embeddingMode,
+              rateLimitStore,
               localEmbeddingModel: config.local_embedding_model,
             }),
           ...deps,

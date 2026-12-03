@@ -1,4 +1,4 @@
-import type { SiteInfo } from "../shared"
+import type { RateLimitInfo, SiteInfo } from "../shared"
 import type { Reading } from "./quota-source"
 
 /** The object the RPC returns; the fields mirror `rpc.ts`'s output schema. */
@@ -19,6 +19,8 @@ export interface WireReading {
   error: string | null
   site: "cn" | "intl"
   sites: SiteInfo[]
+  /** Active model-level limits for the requested site; empty when none. */
+  rateLimits: RateLimitInfo[]
 }
 
 /**
@@ -31,6 +33,7 @@ export interface WireReading {
 export function toWireReading(
   reading: Reading,
   info: { site: "cn" | "intl"; sites: SiteInfo[] },
+  rateLimits: RateLimitInfo[] = [],
 ): WireReading {
   const numbers = {
     remaining: reading.remaining,
@@ -58,10 +61,11 @@ export function toWireReading(
       fetchedAt: null,
       site: info.site,
       sites: info.sites,
+      rateLimits,
     }
   }
   return {
     ok: true, stale: reading.stale, cached: reading.cached, ageSeconds: reading.ageSeconds,
-    ...numbers, site: info.site, sites: info.sites,
+    ...numbers, site: info.site, sites: info.sites, rateLimits,
   }
 }
