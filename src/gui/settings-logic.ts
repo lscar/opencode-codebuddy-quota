@@ -3,6 +3,65 @@
  * without a DOM (the repo has no jsdom/happy-dom, matching `dialog-helpers`).
  */
 
+/**
+ * Serialise async writes so a stale response cannot land after a newer one.
+ * Each task runs on the settled tail of the previous one; a rejection does not
+ * stop later tasks, because each write is independent. The caller still gets
+ * the real promise so it can report failures.
+ */
+export function makeConfigQueue(): <T>(run: () => Promise<T>) => Promise<T> {
+  let tail: Promise<unknown> = Promise.resolve()
+  return (run) => {
+    const next = tail.then(run, run)
+    tail = next.catch(() => { /* the caller handles the error */ })
+    return next
+  }
+}
+
+/**
+ * Server write errors are English strings. Map the known ones to Chinese for
+ * display; anything unrecognised falls back to a caller-supplied Chinese copy
+ * so raw English never reaches the user.
+ */
+export function toChineseError(raw: string | null | undefined, fallback: string): string {
+  const known: Record<string, string> = {
+    "settings editing is unavailable": "设置编辑不可用",
+    "codebuddyId is required": "缺少模型标识",
+    "codebuddyId and a boolean excluded are required": "过滤参数不完整",
+    "codebuddyId, provider and model are all required": "模型标识、厂商与模型均不能为空",
+    "refresh_minutes must be an integer from 1 to 30": "刷新间隔须为 1 到 30 的整数",
+    "overwrite_config must be a boolean": "覆盖配置开关须为布尔值",
+    "could not write the config": "写入配置失败",
+    "cannot read config file": "无法读取配置文件",
+    "config file is not valid JSON": "配置文件不是有效的 JSON",
+    "config file is not a JSON object": "配置文件不是 JSON 对象",
+  }
+  return (raw && known[raw]) || fallback
+}
+
+/**
+ * Decide which values the settings controls should show after a setConfig
+ * response. On success the requested values are authoritative; on failure the
+ * server's disk snapshot is. A missing field keeps the previous value so a
+ * partial response never invents a state the disk does not hold.
+ */
+export function applyWriteResult(
+  current: { refreshMinutes: number; overwrite: boolean },
+  response: { ok?: boolean; refreshMinutes?: number; overwrite_config?: boolean },
+  requested: { refreshMinutes?: number; overwrite_config?: boolean },
+): { refreshMinutes: number; overwrite: boolean } {
+  if (response.ok) {
+    return {
+      refreshMinutes: response.refreshMinutes ?? requested.refreshMinutes ?? current.refreshMinutes,
+      overwrite: response.overwrite_config ?? requested.overwrite_config ?? current.overwrite,
+    }
+  }
+  return {
+    refreshMinutes: response.refreshMinutes ?? current.refreshMinutes,
+    overwrite: response.overwrite_config ?? current.overwrite,
+  }
+}
+
 /** The refresh-interval choices offered in the select. */
 export const intervalOptions = (): Array<{ value: string; label: string }> =>
   ["5", "10", "15", "20", "30"].map((value) => ({ value, label: `${value} 分钟` }))

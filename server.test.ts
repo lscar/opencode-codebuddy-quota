@@ -80,19 +80,23 @@ function fakeSource(opts: {
 }
 
 describe("RPC handler assembly", () => {
-  it("config returns the configured refreshMinutes", async () => {
+  it("config reads current values from disk, not a boot-time scalar", async () => {
     const handlers = makeRpcHandlers({
-      store: fakeStore(),
-      source: fakeSource(),
-      log: () => {},
-      refreshMinutes: 7,
+      store: fakeStore(), source: fakeSource(), log: () => {},
+      // Boot scalars deliberately disagree with the disk values below.
+      refreshMinutes: 7, overwriteConfig: true,
+      loadConfig: () => ({ ...DEFAULT_CONFIG, refresh_minutes: 20, overwrite_config: false }),
     })
-    expect(await handlers.config()).toEqual({ refreshMinutes: 7 })
+    expect(await handlers.config()).toEqual({ refreshMinutes: 20, overwrite_config: false })
   })
 
-  it("config defaults refreshMinutes to 10 when not configured", async () => {
-    const handlers = makeRpcHandlers({ store: fakeStore(), source: fakeSource(), log: () => {} })
-    expect(await handlers.config()).toEqual({ refreshMinutes: 10 })
+  it("config falls back to boot scalars then defaults when loadConfig is absent", async () => {
+    const handlers = makeRpcHandlers({
+      store: fakeStore(), source: fakeSource(), log: () => {}, refreshMinutes: 7, overwriteConfig: true,
+    })
+    expect(await handlers.config()).toEqual({ refreshMinutes: 7, overwrite_config: true })
+    const bare = makeRpcHandlers({ store: fakeStore(), source: fakeSource(), log: () => {} })
+    expect(await bare.config()).toEqual({ refreshMinutes: 10, overwrite_config: false })
   })
 
   it("persists an explicitly requested site (B2 wiring)", async () => {
@@ -275,42 +279,129 @@ describe("settings RPC handlers", () => {
   })
   type Mapping = { provider: string; model: string }
 
-  it("setConfig accepts a valid value and returns it", async () => {
-    const got: { v?: number } = {}
+  it("setConfig writes both fields atomically and returns them", async () => {
+    const got: { r?: number; o?: boolean } = {}
     const handlers = makeRpcHandlers({
       ...baseDeps(),
-      setRefreshMinutes: (v: number) => { got.v = v; return { ok: true } },
+      loadConfig: () => DEFAULT_CONFIG,
+      setSettings: (r: number, o: boolean) => { got.r = r; got.o = o; return { ok: true } },
+    })
+    const out = await (handlers as unknown as { setConfig(i: unknown): Promise<unknown> }).setConfig(
+      { refreshMinutes: 15, overwrite_config: true },
+    )
+    expect(got).toEqual({ r: 15, o: true })
+    expect(out).toEqual({ ok: true, refreshMinutes: 15, overwrite_config: true, error: null })
+  })
+
+  it("setConfig keeps the disk overwrite value when the key is omitted", async () => {
+    const got: { o?: boolean } = {}
+    const handlers = makeRpcHandlers({
+      ...baseDeps(),
+      // Boot scalar says true, but disk says false — disk must win.
+      overwriteConfig: true,
+      loadConfig: () => ({ ...DEFAULT_CONFIG, overwrite_config: false }),
+      setSettings: (_r: number, o: boolean) => { got.o = o; return { ok: true } },
     })
     const out = await (handlers as unknown as { setConfig(i: unknown): Promise<unknown> }).setConfig(
       { refreshMinutes: 15 },
     )
-    expect(got.v).toBe(15)
-    expect(out).toEqual({ ok: true, refreshMinutes: 15, error: null })
+    expect(got.o).toBe(false)
+    expect(out).toEqual({ ok: true, refreshMinutes: 15, overwrite_config: false, error: null })
   })
 
-  it("setConfig rejects an out-of-range value without calling the setter", async () => {
+  it("setConfig rejects a non-boolean overwrite_config without writing", async () => {
     let called = false
     const handlers = makeRpcHandlers({
       ...baseDeps(),
-      setRefreshMinutes: () => { called = true; return { ok: true } },
+      loadConfig: () => DEFAULT_CONFIG,
+      setSettings: () => { called = true; return { ok: true } },
     })
-    const out = (await (handlers as unknown as { setConfig(i: unknown): Promise<unknown> }).setConfig(
-      { refreshMinutes: 99 },
-    )) as { ok: boolean; refreshMinutes: number }
+    const out = await (handlers as unknown as { setConfig(i: unknown): Promise<unknown> }).setConfig(
+      { refreshMinutes: 15, overwrite_config: "yes" },
+    )
     expect(called).toBe(false)
-    expect(out.ok).toBe(false)
-    expect(out.refreshMinutes).toBe(10)
+    expect(out).toEqual({ ok: false, refreshMinutes: 10, overwrite_config: false, error: "overwrite_config must be a boolean" })
   })
 
-  it("setConfig surfaces a write failure with the injected snapshot", async () => {
+  it("setConfig rejects an out-of-range value without calling the writer", async () => {
+    let called = false
     const handlers = makeRpcHandlers({
       ...baseDeps(),
-      setRefreshMinutes: () => ({ ok: false, error: "disk full" }),
+      loadConfig: () => ({ ...DEFAULT_CONFIG, refresh_minutes: 20 }),
+      setSettings: () => { called = true; return { ok: true } },
     })
-    const out = (await (handlers as unknown as { setConfig(i: unknown): Promise<unknown> }).setConfig(
-      { refreshMinutes: 15 },
-    )) as { ok: boolean; error: string | null; refreshMinutes: number }
-    expect(out).toEqual({ ok: false, refreshMinutes: 10, error: "disk full" })
+    const out = await (handlers as unknown as { setConfig(i: unknown): Promise<unknown> }).setConfig(
+      { refreshMinutes: 99 },
+    )
+    expect(called).toBe(false)
+    expect(out).toEqual({ ok: false, refreshMinutes: 20, overwrite_config: false, error: "refresh_minutes must be an integer from 1 to 30" })
+  })
+
+  it("setConfig returns current disk values on write failure, not boot scalars", async () => {
+    const handlers = makeRpcHandlers({
+      ...baseDeps(),
+      // Deliberately stale boot scalars; disk values must be returned.
+      refreshMinutes: 7, overwriteConfig: true,
+      loadConfig: () => ({ ...DEFAULT_CONFIG, refresh_minutes: 20, overwrite_config: true }),
+      setSettings: () => ({ ok: false, error: "disk full" }),
+    })
+    const out = await (handlers as unknown as { setConfig(i: unknown): Promise<unknown> }).setConfig(
+      { refreshMinutes: 15, overwrite_config: false },
+    )
+    expect(out).toEqual({ ok: false, refreshMinutes: 20, overwrite_config: true, error: "disk full" })
+  })
+
+  it("setConfig with an empty object does not write the config", async () => {
+    let called = false
+    const handlers = makeRpcHandlers({
+      ...baseDeps(),
+      loadConfig: () => ({ ...DEFAULT_CONFIG, refresh_minutes: 20, overwrite_config: true }),
+      setSettings: () => { called = true; return { ok: true } },
+    })
+    const out = await (handlers as unknown as { setConfig(i: unknown): Promise<unknown> }).setConfig({})
+    expect(called).toBe(false)
+    expect(out).toEqual({ ok: true, refreshMinutes: 20, overwrite_config: true, error: null })
+  })
+
+  it("setConfig preserves the untouched field's disk value (partial updates)", async () => {
+    // Regression for the concurrent-write Major: switching overwrite alone must
+    // carry the disk interval forward, not a caller's stale UI value.
+    const writes: Array<{ r: number; o: boolean }> = []
+    let disk = { ...DEFAULT_CONFIG, refresh_minutes: 20, overwrite_config: false }
+    const handlers = makeRpcHandlers({
+      ...baseDeps(),
+      loadConfig: () => disk,
+      setSettings: (r: number, o: boolean) => {
+        writes.push({ r, o })
+        disk = { ...disk, refresh_minutes: r, overwrite_config: o }
+        return { ok: true }
+      },
+    })
+    const call = (i: unknown) => (handlers as unknown as { setConfig(i: unknown): Promise<unknown> }).setConfig(i)
+    await call({ overwrite_config: true })
+    expect(writes).toEqual([{ r: 20, o: true }])
+    await call({ refreshMinutes: 25 })
+    expect(writes).toEqual([{ r: 20, o: true }, { r: 25, o: true }])
+  })
+
+  it("setConfig survives a success-then-failure sequence without drifting from disk", async () => {
+    // Regression for the Major: after a successful ON write, a failed OFF write
+    // must report the real disk state (ON), not the boot-time OFF scalar.
+    let disk = { ...DEFAULT_CONFIG, refresh_minutes: 10, overwrite_config: false }
+    const handlers = makeRpcHandlers({
+      ...baseDeps(),
+      refreshMinutes: 10, overwriteConfig: false,
+      loadConfig: () => disk,
+      setSettings: (r: number, o: boolean) => {
+        if (o === false) return { ok: false, error: "disk full" }
+        disk = { ...disk, refresh_minutes: r, overwrite_config: o }
+        return { ok: true }
+      },
+    })
+    const call = (i: unknown) => (handlers as unknown as { setConfig(i: unknown): Promise<unknown> }).setConfig(i)
+    expect(await call({ refreshMinutes: 10, overwrite_config: true })).toEqual({ ok: true, refreshMinutes: 10, overwrite_config: true, error: null })
+    // Disk is now overwrite=true; the failed OFF write must report true back.
+    expect(await call({ refreshMinutes: 10, overwrite_config: false })).toEqual({ ok: false, refreshMinutes: 10, overwrite_config: true, error: "disk full" })
   })
 
   it("setModelMapping forwards codebuddyId/provider/model", async () => {
@@ -368,6 +459,60 @@ describe("settings RPC handlers", () => {
     const out = (await (handlers as unknown as { listUnmapped(i: unknown): Promise<unknown> }).listUnmapped(
       {},
     )) as { models: unknown[] }
+    expect(out.models).toEqual([])
+  })
+
+  it("setModelExcluded forwards codebuddyId/excluded", async () => {
+    const got: { id?: string; ex?: boolean } = {}
+    const handlers = makeRpcHandlers({
+      ...baseDeps(),
+      setModelExcluded: (id: string, ex: boolean) => { got.id = id; got.ex = ex; return { ok: true } },
+    })
+    const out = await (handlers as unknown as { setModelExcluded(i: unknown): Promise<unknown> }).setModelExcluded(
+      { codebuddyId: "gpt-5.4", excluded: true },
+    )
+    expect(got).toEqual({ id: "gpt-5.4", ex: true })
+    expect(out).toEqual({ ok: true, error: null })
+  })
+
+  it("setModelExcluded rejects an empty id", async () => {
+    const handlers = makeRpcHandlers({ ...baseDeps(), setModelExcluded: () => { throw new Error("should not be called") } })
+    const out = await (handlers as unknown as { setModelExcluded(i: unknown): Promise<unknown> }).setModelExcluded(
+      { codebuddyId: "", excluded: true },
+    )
+    expect(out).toEqual({ ok: false, error: expect.any(String) })
+  })
+
+  it("listModels merges both sites by id and annotates mapped/excluded", async () => {
+    const cn = [
+      { id: "gpt-5.4", name: "GPT", credits: null, imageInput: true, efforts: ["high"], defaultEffort: "high" },
+      { id: "glm-5.3", name: "GLM", credits: null, imageInput: true, efforts: ["high"], defaultEffort: "high" },
+    ]
+    const intl = [
+      { id: "gpt-5.4", name: "GPT intl", credits: null, imageInput: true, efforts: ["high"], defaultEffort: "high" },
+    ]
+    const handlers = makeRpcHandlers({
+      ...baseDeps(),
+      getCatalog: (site: "cn" | "intl") => (site === "cn" ? cn : intl),
+      loadConfig: () => ({
+        ...DEFAULT_CONFIG,
+        models: { "gpt-5.4": { provider: "openai", model: "gpt-5.4" } },
+        excluded_models: ["glm-5.3"],
+      }),
+    })
+    const out = (await (handlers as unknown as { listModels(): Promise<unknown> }).listModels()) as {
+      models: Array<{ id: string; name: string; mapped: boolean; excluded: boolean }>
+    }
+    expect(out.models).toHaveLength(2)
+    expect(out.models).toContainEqual({ id: "gpt-5.4", name: "GPT", mapped: true, excluded: false })
+    expect(out.models).toContainEqual({ id: "glm-5.3", name: "GLM", mapped: false, excluded: true })
+  })
+
+  it("listModels returns an empty list when no catalog is cached", async () => {
+    const handlers = makeRpcHandlers({ ...baseDeps() })
+    const out = (await (handlers as unknown as { listModels(): Promise<unknown> }).listModels()) as {
+      models: unknown[]
+    }
     expect(out.models).toEqual([])
   })
   it("listModelsDev trims entries to {id, models:[{id,name}]} and handles null", async () => {

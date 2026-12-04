@@ -1,7 +1,7 @@
 import { describe, expect, it } from "bun:test"
 import { readFileSync } from "node:fs"
 import { join } from "node:path"
-import { activeRateLimits, countdown, freshness, paceHint, pctInt, timeMarkerLeft } from "./dialog-helpers"
+import { activeRateLimits, countdown, freshness, paceHint, pctInt, siteOfProvider, timeMarkerLeft } from "./dialog-helpers"
 import type { RateLimitInfo } from "../shared"
 import { normalizeQuota } from "./quota"
 import { formatCredits, formatPct, paceColor } from "./pace"
@@ -91,13 +91,13 @@ describe("dialog display helpers", () => {
 })
 
 describe("rate-limit cards", () => {
-  const rl = (model: string, unlockAt: number | null): RateLimitInfo => ({
-    site: "intl", model, message: `${model} limited`, unlockAt,
+  const rl = (model: string, unlockAt: number | null, site: "cn" | "intl" = "intl"): RateLimitInfo => ({
+    site, model, message: `${model} limited`, unlockAt,
   })
 
   it("picks the current model into current and keeps others separate", () => {
     const { current, others } = activeRateLimits(
-      [rl("a", 1000), rl("b", 2000)], 0, "a",
+      [rl("a", 1000), rl("b", 2000)], 0, "a", "intl",
     )
     expect(current?.model).toBe("a")
     expect(others.map((x) => x.model)).toEqual(["b"])
@@ -105,7 +105,7 @@ describe("rate-limit cards", () => {
 
   it("filters expired entries and keeps unlockAt=null", () => {
     const { current, others } = activeRateLimits(
-      [rl("expired", 500), rl("unknown", null)], 1000, "nobody",
+      [rl("expired", 500), rl("unknown", null)], 1000, "nobody", "intl",
     )
     expect(current).toBeUndefined()
     expect(others.map((x) => x.model)).toEqual(["unknown"])
@@ -113,9 +113,34 @@ describe("rate-limit cards", () => {
 
   it("sorts by unlock time with unknown last", () => {
     const { others } = activeRateLimits(
-      [rl("late", 3000), rl("unknown", null), rl("soon", 1000)], 0, "nobody",
+      [rl("late", 3000), rl("unknown", null), rl("soon", 1000)], 0, "nobody", "intl",
     )
     expect(others.map((x) => x.model)).toEqual(["soon", "late", "unknown"])
+  })
+
+  it("does not pin a same-named model limited on the other site", () => {
+    // Same model id on two sites is common (gpt-5.4 exists on both). A limit
+    // recorded for the cn provider must never light up the intl model's card.
+    const { current, others } = activeRateLimits(
+      [rl("gpt-5.4", 1000, "cn"), rl("gpt-5.4", 2000, "intl")], 0, "gpt-5.4", "intl",
+    )
+    expect(current?.site).toBe("intl")
+    expect(others.map((x) => x.site)).toEqual(["cn"])
+  })
+
+  it("leaves current undefined when only the other site's model is limited", () => {
+    const { current, others } = activeRateLimits(
+      [rl("gpt-5.4", 1000, "cn")], 0, "gpt-5.4", "intl",
+    )
+    expect(current).toBeUndefined()
+    expect(others.map((x) => x.site)).toEqual(["cn"])
+  })
+
+  it("maps a CodeBuddy provider id to its site", () => {
+    expect(siteOfProvider("codebuddy-cn")).toBe("cn")
+    expect(siteOfProvider("codebuddy-intl")).toBe("intl")
+    expect(siteOfProvider("codebuddy")).toBe("cn")
+    expect(siteOfProvider("openai")).toBeUndefined()
   })
 
   it("renders a countdown consistent with the mockup copy", () => {
@@ -139,10 +164,17 @@ describe("dialog theme-aware styling", () => {
   })
 
   it("uses the scoped cq- classes that the injected stylesheet targets", () => {
-    for (const cls of ["cq-tag", "cq-dot", "cq-amount", "cq-track", "cq-fill", "cq-hint", "cq-row", "cq-rl-card", "cq-rl-alert", "cq-rl-normal", "cq-rl-head", "cq-rl-countdown", "cq-rl-msg"]) {
+    for (const cls of ["cq-tag", "cq-dot", "cq-amount", "cq-track", "cq-fill", "cq-hint", "cq-row", "cq-rl-card", "cq-rl-alert", "cq-rl-normal", "cq-rl-head", "cq-rl-countdown"]) {
       expect(css).toContain(`.${cls}`)
       expect(tsx).toContain(cls)
     }
+  })
+
+  it("keeps the upstream 429 message in the title, not as a rendered line", () => {
+    // Multiple limits previously stacked a message line each, eating the dialog.
+    // The raw upstream text belongs in a hover title so cards stay two lines.
+    expect(tsx).toContain("title={r.message}")
+    expect(tsx).not.toContain('class="cq-rl-msg"')
   })
 })
 

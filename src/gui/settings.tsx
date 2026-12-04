@@ -3,34 +3,53 @@ import { createSignal } from "solid-js"
 import { SettingsPage } from "@opencode/plugin/gui"
 import type { SetupContext } from "@opencode/plugin/gui"
 import { CodebuddyQuota } from "../../rpc"
-import type { Site } from "../shared"
-import { allowedProviders, intervalOptions, parseInterval, toSearchOptions, type SearchOption } from "./settings-logic"
+import { allowedProviders, applyWriteResult, intervalOptions, makeConfigQueue, parseInterval, toChineseError, toSearchOptions, type SearchOption } from "./settings-logic"
 
 type Ctx = SetupContext<unknown>
 type Store = { setRefreshMs(ms: number): void }
-type Unmapped = { id: string; name: string }
+type ModelItem = { id: string; name: string; mapped: boolean; excluded: boolean }
 
 /**
- * The CodeBuddy settings page: the auto-refresh interval and a picker for models
- * that arrived without a models.dev mapping. Registered from `gui.tsx`'s setup,
- * so it reads the same `store` the capsule uses and can retime it immediately.
+ * The CodeBuddy settings page: refresh cadence, the overwrite_config opt-in,
+ * and per-model filter/mapping controls for every usable upstream model.
+ * Registered from `gui.tsx`'s setup, so it shares the capsule's store.
  */
 export function registerSettings(ctx: Ctx, store: Store): void {
   const rpc = () => ctx.client.rpc(CodebuddyQuota)
 
   const [minutes, setMinutes] = createSignal(10)
-  const [unmapped, setUnmapped] = createSignal<Unmapped[]>([])
+  const [overwrite, setOverwrite] = createSignal(false)
+  const [models, setModels] = createSignal<ModelItem[]>([])
   const [options, setOptions] = createSignal<SearchOption[]>([])
   const [expanded, setExpanded] = createSignal<string | null>(null)
   const [done, setDone] = createSignal<Record<string, string>>({})
   const [error, setError] = createSignal<string | null>(null)
+  // One in-flight write per model: a second toggle before the first resolves
+  // would otherwise arrive out of order and desync the switch from the config.
+  const writing = new Set<string>()
+  // All config writes share one queue so a stale write cannot land after a
+  // newer one and clobber a different field (refresh / overwrite / models).
+  const queueConfig = makeConfigQueue()
+
+  // Wrap a fire-and-forget write so a rejected RPC still reports a Chinese
+  // error instead of becoming an unhandled rejection with no feedback.
+  const guard = async (run: () => Promise<void>, fallback: string) => {
+    try {
+      await run()
+    } catch {
+      setError(fallback)
+    }
+  }
 
   // Fire-and-forget: setup must stay synchronous, so the initial reads resolve
   // into signals later rather than blocking the page's registration.
   void rpc().config({}).then((r) => {
-    const v = (r as { refreshMinutes?: number }).refreshMinutes
-    if (typeof v === "number" && Number.isInteger(v) && v >= 1 && v <= 30) setMinutes(v)
-  }).catch(() => { /* keep the default */ })
+    const v = r as { refreshMinutes?: number; overwrite_config?: boolean }
+    if (typeof v.refreshMinutes === "number" && Number.isInteger(v.refreshMinutes)
+        && v.refreshMinutes >= 1 && v.refreshMinutes <= 30) setMinutes(v.refreshMinutes)
+    if (typeof v.overwrite_config === "boolean") setOverwrite(v.overwrite_config)
+  }).catch(() => { /* keep the defaults */ })
+
   const loadProviders = async () => {
     const r = await rpc().listModelsDev({}) as {
       usedProviders?: string[]
@@ -40,49 +59,87 @@ export function registerSettings(ctx: Ctx, store: Store): void {
   }
   void loadProviders().catch(() => { /* the picker simply offers nothing */ })
 
-  const refreshUnmapped = async (site: Site) => {
-    const r = await rpc().listUnmapped({ site }) as { models?: Unmapped[] }
-    return r.models ?? []
+  // The server already reduced the upstream catalog to the CLI-allowlisted,
+  // usable models for both sites; listModels merges them by id and reports each
+  // model's mapped/excluded state straight from the user's config.
+  const loadModels = () => {
+    void rpc().listModels({}).then((r) => {
+      setModels((r as { models?: ModelItem[] }).models ?? [])
+    }).catch(() => { /* leave the list empty */ })
   }
-  // Both sites: a model can be unmapped on either, and the picker does not care
-  // which site offered it. De-duplicate by id.
-  const loadUnmapped = () => {
-    void Promise.all([refreshUnmapped("cn"), refreshUnmapped("intl")])
-      .then(([cn, intl]) => {
-        const seen = new Set<string>()
-        const merged: Unmapped[] = []
-        for (const m of [...cn, ...intl]) {
-          if (seen.has(m.id)) continue
-          seen.add(m.id)
-          merged.push(m)
-        }
-        setUnmapped(merged)
-      })
-      .catch(() => { /* leave the list empty */ })
-  }
-  loadUnmapped()
+  loadModels()
 
-  const changeInterval = async (value: string) => {
+  const writeInterval = async (value: string) => {
     const next = parseInterval(value)
     if (next === null) return
-    const r = await rpc().setConfig({ refreshMinutes: next }) as {
-      ok?: boolean; refreshMinutes?: number; error?: string | null
+    // Only send the field being changed; the server preserves the other.
+    const r = await queueConfig(() => rpc().setConfig({ refreshMinutes: next })) as {
+      ok?: boolean; refreshMinutes?: number; overwrite_config?: boolean; error?: string | null
     }
-    if (r.ok) {
-      const applied = r.refreshMinutes ?? next
-      setMinutes(applied)
-      store.setRefreshMs(applied * 60_000)
-      setError(null)
-    } else {
-      setError(r.error ?? "无法保存刷新间隔")
+    // On success use the written value; on failure restore the disk snapshot so
+    // the select never shows a value the file does not hold.
+    const shown = applyWriteResult(
+      { refreshMinutes: minutes(), overwrite: overwrite() },
+      r,
+      { refreshMinutes: next },
+    )
+    setMinutes(shown.refreshMinutes)
+    store.setRefreshMs(shown.refreshMinutes * 60_000)
+    setOverwrite(shown.overwrite)
+    setError(r.ok ? null : toChineseError(r.error, "无法保存刷新间隔"))
+  }
+  const changeInterval = (value: string) => void guard(() => writeInterval(value), "无法保存刷新间隔")
+
+  const writeOverwrite = async (value: boolean) => {
+    // Send only the switch field: no stale interval value is carried along, so
+    // a concurrent interval write cannot be clobbered by this one.
+    const r = await queueConfig(() => rpc().setConfig({ overwrite_config: value })) as {
+      ok?: boolean; refreshMinutes?: number; overwrite_config?: boolean; error?: string | null
+    }
+    const shown = applyWriteResult(
+      { refreshMinutes: minutes(), overwrite: overwrite() },
+      r,
+      { refreshMinutes: minutes(), overwrite_config: value },
+    )
+    setOverwrite(shown.overwrite)
+    setMinutes(shown.refreshMinutes)
+    setError(r.ok ? null : toChineseError(r.error, "无法保存覆盖配置开关"))
+  }
+  const changeOverwrite = (value: boolean) => void guard(() => writeOverwrite(value), "无法保存覆盖配置开关")
+
+  const writeExcluded = async (m: ModelItem, excluded: boolean) => {
+    if (writing.has(m.id)) return
+    writing.add(m.id)
+    try {
+      const r = await queueConfig(() => rpc().setModelExcluded({ codebuddyId: m.id, excluded })) as {
+        ok?: boolean; error?: string | null
+      }
+      if (r.ok) {
+        // Functional update: a stale response cannot overwrite a newer toggle.
+        setModels((prev) => prev.map((x) => (x.id === m.id ? { ...x, excluded } : x)))
+        setError(null)
+      } else {
+        setError(toChineseError(r.error, "无法保存过滤开关"))
+      }
+    } finally {
+      writing.delete(m.id)
     }
   }
+  const changeExcluded = (m: ModelItem, excluded: boolean) =>
+    void guard(() => writeExcluded(m, excluded), "无法保存过滤开关")
 
-  const pickMapping = async (id: string) => {
+  const pickMappingInner = async (id: string) => {
     // The catalog may have arrived after this page first loaded; a click is a
     // good moment to re-read so the picker is never empty for a real model.
     if (options().length === 0) {
-      await loadProviders()
+      // A catalogue load failure is not a mapping write failure; report it as
+      // such so the user knows to retry rather than assuming the save failed.
+      try {
+        await loadProviders()
+      } catch {
+        setError("目录加载失败，请重试")
+        return
+      }
     }
     const value = await ctx.dialogs.select({
       title: `选择映射 · ${id}`,
@@ -91,21 +148,24 @@ export function registerSettings(ctx: Ctx, store: Store): void {
     })
     if (!value) return
     const { provider, model } = JSON.parse(value) as { provider: string; model: string }
-    const r = await rpc().setModelMapping({ codebuddyId: id, provider, model }) as {
+    const r = await queueConfig(() => rpc().setModelMapping({ codebuddyId: id, provider, model })) as {
       ok?: boolean; error?: string | null
     }
     if (r.ok) {
       setDone({ ...done(), [id]: `${provider}/${model}` })
+      setModels((prev) => prev.map((x) => (x.id === id ? { ...x, mapped: true } : x)))
       setExpanded(null)
       setError(null)
     } else {
-      setError(r.error ?? "无法保存映射")
+      setError(toChineseError(r.error, "无法保存映射"))
     }
   }
+  const pickMapping = (id: string) => void guard(() => pickMappingInner(id), "无法保存映射")
 
   const Select = ctx.ui.Select
   const Row = ctx.ui.SettingsRow
   const Section = ctx.ui.SettingsSection
+  const Switch = ctx.ui.Switch
 
   const intervalSection = (): JSX.Element => (
     <Section title="刷新">
@@ -117,42 +177,59 @@ export function registerSettings(ctx: Ctx, store: Store): void {
           onChange={changeInterval}
         />
       </Row>
-      {error() && <span>{error()}</span>}
+      <Row
+        title="升级时覆盖配置"
+        description="开启后，插件版本升级会把配置文件重置为默认值，抹掉此处保存的映射与过滤改动；请谨慎开启"
+      >
+        <Switch
+          label="升级时覆盖配置"
+          hideLabel
+          checked={overwrite()}
+          onChange={(v) => void changeOverwrite(v)}
+        />
+      </Row>
     </Section>
   )
 
   const mappingSection = (): JSX.Element => (
     <Section
-      title="模型映射"
-      footer={<span>为未配置 models.dev 映射的模型选择厂商与模型；改动在重启 OpenCode 后生效。</span>}
+      title="模型"
+      footer={<span>列出上游下发且当前可用的全部模型；过滤开关写入 excluded_models，映射对所有模型可改；改动在重启 OpenCode 后生效。</span>}
     >
-      {unmapped().length === 0 ? (
+      {models().length === 0 ? (
         <Row
-          title="没有待配置的模型"
-          description="服务端下发的模型都已配置映射；若刚登录，先打开一次额度弹窗加载模型，再回来重试"
+          title="没有可用模型"
+          description="上游模型在打开额度弹窗时加载；若刚登录，先打开一次弹窗，再点此刷新列表"
         >
-          <ctx.ui.Button variant="neutral" onClick={loadUnmapped}>
-            重新检查
+          <ctx.ui.Button variant="neutral" onClick={loadModels}>
+            刷新列表
           </ctx.ui.Button>
         </Row>
       ) : (
-        unmapped().map((m) => (
+        models().map((m) => (
           <>
             <Row
-              title={`${m.id}${done()[m.id] ? ` · 已配 ${done()[m.id]}（重启生效）` : ""}`}
-              description={done()[m.id] ? undefined : "尚未配置 models.dev 映射（当前名称带 * 号）"}
+              title={`${m.id}${done()[m.id] ? ` · 已配 ${done()[m.id]}` : (m.mapped ? " · 已映射" : "")}`}
+              description={m.excluded ? "已过滤：该模型不会加入本地 provider" : undefined}
             >
-              <ctx.ui.Button
-                variant="neutral"
-                onClick={() => (expanded() === m.id ? setExpanded(null) : setExpanded(m.id))}
-              >
-                {expanded() === m.id ? "收起" : "选择映射"}
-              </ctx.ui.Button>
+              <div style={{ display: "flex", "align-items": "center", gap: "8px" }}>
+                <Switch
+                  label={`过滤 ${m.id}`}
+                  checked={m.excluded}
+                  onChange={(v) => void changeExcluded(m, v)}
+                />
+                <ctx.ui.Button
+                  variant="neutral"
+                  onClick={() => (expanded() === m.id ? setExpanded(null) : setExpanded(m.id))}
+                >
+                  {expanded() === m.id ? "收起" : "编辑映射"}
+                </ctx.ui.Button>
+              </div>
             </Row>
             {expanded() === m.id && (
               <Row
-                title="选择厂商与模型"
-                description="按厂商名或模型名前缀搜索"
+                title={`选择映射 · ${m.id}`}
+                description="按厂商名或模型名前缀搜索；所有模型均可编辑"
               >
                 <ctx.ui.Button variant="contrast" onClick={() => void pickMapping(m.id)}>
                   打开搜索…
@@ -171,6 +248,11 @@ export function registerSettings(ctx: Ctx, store: Store): void {
     icon: "settings-gear",
     render: () => (
       <ctx.ui.SettingsLayout title="CodeBuddy" description="凭据与刷新、模型映射设置">
+        {error() && (
+          <span role="alert" style={{ color: "#ff7a7a", "font-size": "12px", padding: "4px 0" }}>
+            {error()}
+          </span>
+        )}
         {intervalSection()}
         {mappingSection()}
       </ctx.ui.SettingsLayout>

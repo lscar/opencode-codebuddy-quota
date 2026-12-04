@@ -3,6 +3,7 @@ import { createSignal, onCleanup } from "solid-js"
 import { CodebuddyQuota } from "../rpc"
 import { Battery } from "./gui/battery"
 import { QuotaDialog } from "./gui/dialog"
+import { siteOfProvider } from "./gui/dialog-helpers"
 import { formatPct, paceColor } from "./gui/pace"
 import { remainingPercent, remainingShare, type Quota } from "./gui/quota"
 import { createQuotaStore, HOVER_MIN_AGE_MS } from "./gui/store"
@@ -47,11 +48,13 @@ export default Plugin.define({
         const Live = () => {
           const [live, setLive] = createSignal<Quota>(store.read())
           onCleanup(store.subscribe(setLive))
+          const model = () => ctx.screen.current()?.composer.model()
           return (
             <QuotaDialog
               quota={live()}
               ui={ctx.ui}
-              currentModel={ctx.screen.current()?.composer.model()?.modelID}
+              currentModel={model()?.modelID}
+              currentSite={siteOfProvider(model()?.providerID)}
               onRefresh={(site) => store.refresh({ force: true, site })}
               onLogin={(site) => store.login(site)}
               close={dialog.close}

@@ -13,6 +13,8 @@ export interface QuotaDialogProps {
   close: () => void
   /** The model selected in the composer, used to pin the current model's limit card. */
   currentModel?: string
+  /** Site of the current model (from its CodeBuddy provider), for site-aware matching. */
+  currentSite?: Site
   /** Only the two host components the dialog draws with. */
   ui: Pick<Ui, "Dialog" | "Button">
 }
@@ -64,7 +66,7 @@ export function QuotaDialog(props: QuotaDialogProps): JSX.Element {
   const [nowMs, setNowMs] = createSignal(Date.now())
   const timer = setInterval(() => setNowMs(Date.now()), 1000)
   onCleanup(() => clearInterval(timer))
-  const active = () => activeRateLimits(q().rateLimits, nowMs(), props.currentModel)
+  const active = () => activeRateLimits(q().rateLimits, nowMs(), props.currentModel, props.currentSite)
 
   const refresh = async (s?: Site) => {
     if (busy()) return
@@ -142,13 +144,15 @@ export function QuotaDialog(props: QuotaDialogProps): JSX.Element {
   const rateCard = (r: RateLimitInfo, isCurrent: boolean): JSX.Element => (
     <div
       class={isCurrent ? "cq-rl-card cq-rl-alert" : "cq-rl-card cq-rl-normal"}
+      // The upstream message is verbose; showing it inline makes every extra
+      // limit push the quota numbers down. Hover keeps it one line tall.
+      title={r.message}
       style={{ "margin-bottom": "8px" }}
     >
       <div class="cq-rl-head">
         {isCurrent ? `当前模型限流中 · ${r.model}` : `该站点有限流 · ${r.model}（非当前模型）`}
       </div>
       <div class="cq-rl-countdown">{countdown(r.unlockAt, nowMs())}</div>
-      <div class="cq-rl-msg">{r.message}</div>
     </div>
   )
 

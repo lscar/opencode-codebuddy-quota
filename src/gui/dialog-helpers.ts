@@ -1,6 +1,19 @@
-import type { RateLimitInfo } from "../shared"
+import type { RateLimitInfo, Site } from "../shared"
 import { signedPp } from "./pace"
 import type { Quota } from "./quota"
+
+/**
+ * The two CodeBuddy providers map 1:1 to the sites their 429s are recorded under.
+ * A model id can exist on both sites, so the composer's provider — not the bare
+ * model name — decides which site's limit is "the current model's".
+ */
+export function siteOfProvider(providerId: string | undefined): Site | undefined {
+  if (providerId === "codebuddy-cn") return "cn"
+  if (providerId === "codebuddy-intl") return "intl"
+  // The legacy single provider always pointed at the CN site.
+  if (providerId === "codebuddy") return "cn"
+  return undefined
+}
 
 /** Integer percent for the compact legend, clamped to 0..100. */
 export const pctInt = (v: number | null): string =>
@@ -26,17 +39,26 @@ export const paceHint = (diff: number | null): string => {
  * selected model is limited) and the rest. Expired entries are dropped here so
  * the ticking clock hides them; a `null` unlock time stays until a successful
  * request clears it server-side. Both `current` and `others` are disjoint.
+ *
+ * Matching uses both the model id and the current model's site (derived from
+ * the composer's provider): the same model id exists on both sites, so a bare
+ * name match would pin the wrong site's limit as "current". When the current
+ * model's site is unknown, no entry is pinned — showing a different site's
+ * limit as the current model's would be worse than showing none.
  */
 export function activeRateLimits(
   rateLimits: RateLimitInfo[],
   now: number,
   currentModel: string | undefined,
+  currentSite: Site | undefined,
 ): { current: RateLimitInfo | undefined; others: RateLimitInfo[] } {
   const active = rateLimits
     .filter((r) => r.unlockAt === null || r.unlockAt > now)
     .sort((a, b) => (a.unlockAt ?? Infinity) - (b.unlockAt ?? Infinity))
-  const current = currentModel ? active.find((r) => r.model === currentModel) : undefined
-  const others = active.filter((r) => r.model !== currentModel)
+  const isCurrent = (r: RateLimitInfo) =>
+    !!currentModel && !!currentSite && r.model === currentModel && r.site === currentSite
+  const current = active.find(isCurrent)
+  const others = active.filter((r) => !isCurrent(r))
   return { current, others }
 }
 

@@ -445,3 +445,47 @@ export function setModelMapping(
     models: { ...cfg.models, [codebuddyId]: mapping },
   }))
 }
+
+/** Add or remove one model from `excluded_models`, deduping on add. */
+export function setModelExcluded(
+  deps: WriteConfigDeps,
+  codebuddyId: string,
+  excluded: boolean,
+): WriteConfigResult {
+  if (!codebuddyId) {
+    return { ok: false, error: "codebuddyId is required" }
+  }
+  return writeConfigField(deps, (cfg) => {
+    // A hand-edited config may carry a non-array here; treat it as absent
+    // rather than throwing out of writeConfigField's write guard.
+    const list = Array.isArray(cfg.excluded_models)
+      ? cfg.excluded_models
+      : DEFAULT_CONFIG.excluded_models
+    return {
+      ...cfg,
+      excluded_models: excluded
+        ? [...new Set([...list, codebuddyId])]
+        : list.filter((id) => id !== codebuddyId),
+    }
+  })
+}
+
+/**
+ * Write refresh_minutes and overwrite_config in one pass. The handler fills the
+ * untouched field from the disk snapshot, so a single read→mutate→write persists
+ * the caller's one change without disturbing the other field.
+ */
+export function setSettings(
+  deps: WriteConfigDeps,
+  minutes: number,
+  overwriteConfig: boolean,
+): WriteConfigResult {
+  if (refreshMinutes(minutes) === undefined) {
+    return { ok: false, error: "refresh_minutes must be an integer from 1 to 30" }
+  }
+  return writeConfigField(deps, (cfg) => ({
+    ...cfg,
+    refresh_minutes: minutes,
+    overwrite_config: overwriteConfig,
+  }))
+}

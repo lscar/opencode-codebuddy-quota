@@ -3,7 +3,7 @@ import { Plugin } from "@opencode/plugin"
 import { CodebuddyQuota } from "./rpc"
 import { PROXY_PORT, type Site } from "./src/shared"
 import { fetchCatalog, type CatalogModel } from "./src/server/catalog"
-import { ensureConfigFile, loadConfig, opencodeConfigPath, setModelMapping, setRefreshMinutes, type QuotaConfig } from "./src/server/config"
+import { ensureConfigFile, loadConfig, opencodeConfigPath, setModelExcluded, setModelMapping, setSettings, type QuotaConfig } from "./src/server/config"
 import { writeProvider } from "./src/server/config-writer"
 import { clearLocalEmbedderMemo, createLocalEmbedder, type LocalEmbedding } from "./src/server/embedding-local"
 import { resolveEmbeddingMode } from "./src/server/embedding-mode"
@@ -239,10 +239,10 @@ export default Plugin.define({
       store,
       source,
       log,
-      refreshMinutes: config.refresh_minutes,
       rateLimitStore,
-      setRefreshMinutes: (value) => setRefreshMinutes({}, value),
+      setSettings: (refreshMinutes, overwriteConfig) => setSettings({}, refreshMinutes, overwriteConfig),
       setModelMapping: (id, mapping) => setModelMapping({}, id, mapping),
+      setModelExcluded: (id, excluded) => setModelExcluded({}, id, excluded),
       getCatalog: (site) => catalogBySite.get(site) ?? null,
       readModelsDevCatalog,
       loadConfig,

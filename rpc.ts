@@ -106,16 +106,25 @@ export const CodebuddyQuota = Rpc.define({
       input: { type: "object", additionalProperties: false },
       output: {
         type: "object",
-        properties: { refreshMinutes: { type: "number" } },
-        required: ["refreshMinutes"],
+        properties: {
+          refreshMinutes: { type: "number" },
+          overwrite_config: { type: "boolean" },
+        },
+        required: ["refreshMinutes", "overwrite_config"],
         additionalProperties: false,
       },
     },
     setConfig: {
       input: {
         type: "object",
-        properties: { refreshMinutes: { type: "integer", minimum: 1, maximum: 30 } },
-        required: ["refreshMinutes"],
+        // Both fields are optional: a caller changes only what it touched. The
+        // server preserves the other field's current disk value, so a stale
+        // value sent by a concurrent write can never overwrite a newer one.
+        properties: {
+          refreshMinutes: { type: "integer", minimum: 1, maximum: 30 },
+          overwrite_config: { type: "boolean" },
+        },
+        required: [],
         additionalProperties: false,
       },
       output: {
@@ -123,9 +132,10 @@ export const CodebuddyQuota = Rpc.define({
         properties: {
           ok: { type: "boolean" },
           refreshMinutes: { type: "number" },
+          overwrite_config: { type: "boolean" },
           error: nullableString,
         },
-        required: ["ok", "refreshMinutes", "error"],
+        required: ["ok", "refreshMinutes", "overwrite_config", "error"],
         additionalProperties: false,
       },
     },
@@ -144,6 +154,44 @@ export const CodebuddyQuota = Rpc.define({
         type: "object",
         properties: { ok: { type: "boolean" }, error: nullableString },
         required: ["ok", "error"],
+        additionalProperties: false,
+      },
+    },
+    setModelExcluded: {
+      input: {
+        type: "object",
+        properties: { codebuddyId: { type: "string" }, excluded: { type: "boolean" } },
+        required: ["codebuddyId", "excluded"],
+        additionalProperties: false,
+      },
+      output: {
+        type: "object",
+        properties: { ok: { type: "boolean" }, error: nullableString },
+        required: ["ok", "error"],
+        additionalProperties: false,
+      },
+    },
+    listModels: {
+      input: { type: "object", additionalProperties: false },
+      output: {
+        type: "object",
+        properties: {
+          models: {
+            type: "array",
+            items: {
+              type: "object",
+              properties: {
+                id: { type: "string" },
+                name: { type: "string" },
+                mapped: { type: "boolean" },
+                excluded: { type: "boolean" },
+              },
+              required: ["id", "name", "mapped", "excluded"],
+              additionalProperties: false,
+            },
+          },
+        },
+        required: ["models"],
         additionalProperties: false,
       },
     },

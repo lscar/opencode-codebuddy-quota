@@ -5,7 +5,7 @@ describe("CodebuddyQuota contract", () => {
   it("registers under the v2 plugin id with read + login methods", () => {
     expect(CodebuddyQuota.id).toBe("codebuddy-quota")
     expect(Object.keys(CodebuddyQuota.methods)).toEqual([
-      "read", "login", "config", "setConfig", "setModelMapping", "listUnmapped", "listModelsDev",
+      "read", "login", "config", "setConfig", "setModelMapping", "setModelExcluded", "listModels", "listUnmapped", "listModelsDev",
     ])
   })
 
@@ -22,8 +22,8 @@ describe("CodebuddyQuota contract", () => {
     expect(Object.keys(config.input.properties ?? {})).toEqual([])
     expect(config.input.additionalProperties).toBe(false)
     expect(config.output.additionalProperties).toBe(false)
-    expect(config.output.required).toEqual(["refreshMinutes"])
-    expect(Object.keys(config.output.properties)).toEqual(["refreshMinutes"])
+    expect(config.output.required).toEqual(["refreshMinutes", "overwrite_config"])
+    expect(Object.keys(config.output.properties)).toEqual(["refreshMinutes", "overwrite_config"])
   })
 
 
@@ -87,11 +87,29 @@ describe("settings RPC methods", () => {
     expect(rm.type).toBe("integer")
     expect(rm.minimum).toBe(1)
     expect(rm.maximum).toBe(30)
-    expect(s.input.required).toEqual(["refreshMinutes"])
+    expect(Object.keys(s.input.properties).sort()).toEqual(["overwrite_config", "refreshMinutes"])
+    expect(s.input.required).toEqual([])
     expect(s.input.additionalProperties).toBe(false)
-    expect(Object.keys(s.output.properties).sort()).toEqual(["error", "ok", "refreshMinutes"])
-    expect(s.output.required.sort()).toEqual(["error", "ok", "refreshMinutes"])
+    expect(Object.keys(s.output.properties).sort()).toEqual(["error", "ok", "overwrite_config", "refreshMinutes"])
+    expect(s.output.required.sort()).toEqual(["error", "ok", "overwrite_config", "refreshMinutes"])
     expect(s.output.additionalProperties).toBe(false)
+  })
+
+  it("setModelExcluded takes codebuddyId/excluded and returns ok/error", () => {
+    const s = m("setModelExcluded")
+    expect(Object.keys(s.input.properties).sort()).toEqual(["codebuddyId", "excluded"])
+    expect(s.input.required.sort()).toEqual(["codebuddyId", "excluded"])
+    expect(s.input.additionalProperties).toBe(false)
+    expect(Object.keys(s.output.properties).sort()).toEqual(["error", "ok"])
+  })
+
+  it("listModels returns {id,name,mapped,excluded} models", () => {
+    const s = m("listModels")
+    expect(Object.keys(s.input.properties ?? {})).toEqual([])
+    const items = (s.output.properties.models as unknown as { items: Schema }).items
+    expect(Object.keys(items.properties).sort()).toEqual(["excluded", "id", "mapped", "name"])
+    expect(items.additionalProperties).toBe(false)
+    expect(items.required.sort()).toEqual(["excluded", "id", "mapped", "name"])
   })
 
   it("setModelMapping takes codebuddyId/provider/model and returns ok/error", () => {

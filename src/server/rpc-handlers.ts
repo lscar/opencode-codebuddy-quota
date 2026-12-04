@@ -12,14 +12,22 @@ import type { RateLimitStore } from "./rate-limit-store"
 import type { QuotaSource, Reading } from "./quota-source"
 import { toWireReading, type WireReading } from "./wire"
 
+/** Snapshot readers tolerate a hand-edited config: only valid values pass through. */
+const validMinutes = (v: unknown, fallback: number): number =>
+  typeof v === "number" && Number.isInteger(v) && v >= 1 && v <= 30 ? v : fallback
+const validBool = (v: unknown, fallback: boolean): boolean =>
+  typeof v === "boolean" ? v : fallback
+
 /** The handlers the plugin registers over RPC. */
 export interface RpcHandlers {
   read(input: unknown, context: { signal: AbortSignal }): Promise<WireReading>
   login(input: unknown): Promise<{ ok: boolean; error: string | null }>
-  config(): Promise<{ refreshMinutes: number }>
-  setConfig(input: unknown): Promise<{ ok: boolean; refreshMinutes: number; error: string | null }>
+  config(): Promise<{ refreshMinutes: number; overwrite_config: boolean }>
+  setConfig(input: unknown): Promise<{ ok: boolean; refreshMinutes: number; overwrite_config: boolean; error: string | null }>
   setModelMapping(input: unknown): Promise<{ ok: boolean; error: string | null }>
+  setModelExcluded(input: unknown): Promise<{ ok: boolean; error: string | null }>
   listUnmapped(input: unknown): Promise<{ models: Array<{ id: string; name: string }> }>
+  listModels(): Promise<{ models: Array<{ id: string; name: string; mapped: boolean; excluded: boolean }> }>
   listModelsDev(): Promise<{
     usedProviders: string[]
     providers: Array<{ id: string; models: Array<{ id: string; name: string }> }>
@@ -41,12 +49,16 @@ export interface HandlerDeps {
   afterLogin?: (site: Site) => Promise<void>
   /** Background refresh interval in minutes; optional so existing callers need not set it. */
   refreshMinutes?: number
+  /** Boot-time `overwrite_config` from the user's config; reported by `config`. */
+  overwriteConfig?: boolean
   /** Best-effort source of model-level rate limits; absent yields an empty list. */
   rateLimitStore?: RateLimitStore
-  /** Persist a new refresh interval; absent makes `setConfig` report failure. */
-  setRefreshMinutes?: (value: number) => WriteConfigResult
+  /** Persist refresh_minutes + overwrite_config in one atomic write. */
+  setSettings?: (refreshMinutes: number, overwriteConfig: boolean) => WriteConfigResult
   /** Persist one model mapping; absent makes `setModelMapping` report failure. */
   setModelMapping?: (codebuddyId: string, mapping: ModelMapping) => WriteConfigResult
+  /** Persist a model's excluded flag; absent makes `setModelExcluded` report failure. */
+  setModelExcluded?: (codebuddyId: string, excluded: boolean) => WriteConfigResult
   /** Cached CodeBuddy catalog per site (filled by the models source); absent yields no unmapped models. */
   getCatalog?: (site: Site) => readonly CatalogModel[] | null
   /** Reads the models.dev catalog for the mapping picker; absent yields no providers. */
@@ -88,21 +100,56 @@ export function makeRpcHandlers(deps: HandlerDeps): RpcHandlers {
       return toWireReading(reading, { site, sites: siteInfo(state, (s) => deps.store.refreshFailed(s)).sites }, rateLimits)
     },
     async config() {
-      return { refreshMinutes: deps.refreshMinutes ?? 10 }
+      // Read from disk every call, and validate: a boot scalar or a hand-edited
+      // file must never surface an illegal value to the UI.
+      const cfg = deps.loadConfig?.()
+      return {
+        refreshMinutes: validMinutes(cfg?.refresh_minutes, deps.refreshMinutes ?? 10),
+        overwrite_config: validBool(cfg?.overwrite_config, deps.overwriteConfig ?? false),
+      }
     },
     async setConfig(input) {
-      const value = (input as { refreshMinutes?: unknown } | undefined)?.refreshMinutes
-      // Re-check here as well: the host validates the schema, but a caller that
-      // skips it must not reach a 0ms timer or a half-written range.
-      const snapshot = deps.refreshMinutes ?? 10
-      if (typeof value !== "number" || !Number.isInteger(value) || value < 1 || value > 30) {
-        return { ok: false, refreshMinutes: snapshot, error: "refresh_minutes must be an integer from 1 to 30" }
+      const { refreshMinutes: value, overwrite_config } = (input ?? {}) as {
+        refreshMinutes?: unknown; overwrite_config?: unknown
       }
-      const result = deps.setRefreshMinutes?.(value) ?? { ok: false, error: "settings editing is unavailable" }
+      // Disk is authoritative for the field this call does not touch: a caller
+      // changing only the switch cannot clobber a concurrently written interval.
+      const disk = deps.loadConfig?.()
+      const prevRefresh = validMinutes(disk?.refresh_minutes, deps.refreshMinutes ?? 10)
+      const prevOverwrite = validBool(disk?.overwrite_config, deps.overwriteConfig ?? false)
+      const hasRefresh = value !== undefined
+      const hasOverwrite = overwrite_config !== undefined
+      // Nothing to change: avoid a pointless full-file rewrite of the user's
+      // config (an empty object is schema-legal now that both fields are optional).
+      if (!hasRefresh && !hasOverwrite) {
+        return {
+          ok: true, refreshMinutes: prevRefresh, overwrite_config: prevOverwrite, error: null,
+        }
+      }
+      // Validate the fields actually supplied. The host checks the schema, but
+      // a caller that skips it must not reach a 0ms timer or write a bad value.
+      if (hasRefresh && (typeof value !== "number" || !Number.isInteger(value) || value < 1 || value > 30)) {
+        return {
+          ok: false, refreshMinutes: prevRefresh, overwrite_config: prevOverwrite,
+          error: "refresh_minutes must be an integer from 1 to 30",
+        }
+      }
+      if (hasOverwrite && typeof overwrite_config !== "boolean") {
+        return {
+          ok: false, refreshMinutes: prevRefresh, overwrite_config: prevOverwrite,
+          error: "overwrite_config must be a boolean",
+        }
+      }
+      const nextRefresh = hasRefresh ? (value as number) : prevRefresh
+      const nextOverwrite = hasOverwrite ? (overwrite_config as boolean) : prevOverwrite
+      // One read→mutate→write persists the caller's single change; the untouched
+      // field is carried forward from the disk snapshot, never from a stale UI.
+      const result = deps.setSettings?.(nextRefresh, nextOverwrite)
+        ?? { ok: false, error: "settings editing is unavailable" }
       return {
         ok: result.ok,
-        // On success the written value; on failure the last known one.
-        refreshMinutes: result.ok ? value : snapshot,
+        refreshMinutes: result.ok ? nextRefresh : prevRefresh,
+        overwrite_config: result.ok ? nextOverwrite : prevOverwrite,
         error: result.ok ? null : (result.error ?? "could not write the config"),
       }
     },
@@ -117,12 +164,46 @@ export function makeRpcHandlers(deps: HandlerDeps): RpcHandlers {
         ?? { ok: false, error: "settings editing is unavailable" }
       return { ok: result.ok, error: result.ok ? null : (result.error ?? "could not write the config") }
     },
+    async setModelExcluded(input) {
+      const { codebuddyId, excluded } = (input ?? {}) as {
+        codebuddyId?: string; excluded?: unknown
+      }
+      if (!codebuddyId || typeof excluded !== "boolean") {
+        return { ok: false, error: "codebuddyId and a boolean excluded are required" }
+      }
+      const result = deps.setModelExcluded?.(codebuddyId, excluded)
+        ?? { ok: false, error: "settings editing is unavailable" }
+      return { ok: result.ok, error: result.ok ? null : (result.error ?? "could not write the config") }
+    },
     async listUnmapped(input) {
       const site = (input as { site?: Site } | undefined)?.site ?? "cn"
       const catalog = deps.getCatalog?.(site) ?? []
       const config = deps.loadConfig?.()
       if (!config) return { models: [] }
       return { models: unmappedModels(catalog, config) }
+    },
+    async listModels() {
+      const config = deps.loadConfig?.()
+      if (!config) return { models: [] }
+      // getCatalog already carries the CLI-allowlisted (usable) models per site.
+      // Merge cn then intl, keeping the first name on id collisions.
+      // Guard excluded_models: a hand-edited file could carry a non-array here.
+      const excluded = Array.isArray(config.excluded_models) ? config.excluded_models : []
+      const seen = new Set<string>()
+      const models: Array<{ id: string; name: string; mapped: boolean; excluded: boolean }> = []
+      for (const site of ["cn", "intl"] as Site[]) {
+        for (const m of deps.getCatalog?.(site) ?? []) {
+          if (seen.has(m.id)) continue
+          seen.add(m.id)
+          models.push({
+            id: m.id,
+            name: m.name,
+            mapped: Object.hasOwn(config.models, m.id),
+            excluded: excluded.includes(m.id),
+          })
+        }
+      }
+      return { models }
     },
     async listModelsDev() {
       const catalog = deps.readModelsDevCatalog?.() ?? null

@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs"
 import { join } from "node:path"
 import { buildModels } from "./model-info"
 import type { ModelsDevCatalog } from "./pricing"
-import { configDir, configPath, DEFAULT_CONFIG, ensureConfigFile, loadConfig, opencodeConfigPath, pluginVersion, setModelMapping, setRefreshMinutes } from "./config"
+import { configDir, configPath, DEFAULT_CONFIG, ensureConfigFile, loadConfig, opencodeConfigPath, pluginVersion, setModelExcluded, setModelMapping, setRefreshMinutes, setSettings } from "./config"
 import { DEFAULT_PACKAGE_VERSION } from "./package-spec"
 
 describe("loadConfig", () => {
@@ -552,5 +552,60 @@ describe("setModelMapping", () => {
     expect(setModelMapping(deps, "m", { provider: "", model: "d" }).ok).toBe(false)
     expect(setModelMapping(deps, "m", { provider: "c", model: "" }).ok).toBe(false)
     expect(read()).toBe("{}")
+  })
+})
+
+describe("settings writes: excluded_models and overwrite_config", () => {
+  const mk = (initial: string) => {
+    let file = initial
+    const deps = {
+      configPath: "/cfg/codebuddy-quota.json",
+      readFile: () => file,
+      writeFile: (_p: string, s: string) => { file = s },
+      mkdir: () => {},
+    }
+    return { deps, read: () => file }
+  }
+
+  it("setModelExcluded adds an id and dedupes repeats", () => {
+    const { deps, read } = mk(JSON.stringify({ ...DEFAULT_CONFIG, excluded_models: ["hy3"] }))
+    expect(setModelExcluded(deps, "gpt-5.4", true).ok).toBe(true)
+    expect(JSON.parse(read()!).excluded_models).toEqual(["hy3", "gpt-5.4"])
+    expect(setModelExcluded(deps, "gpt-5.4", true).ok).toBe(true)
+    expect(JSON.parse(read()!).excluded_models.filter((x: string) => x === "gpt-5.4").length).toBe(1)
+  })
+
+  it("setModelExcluded false removes the id and preserves other fields", () => {
+    const { deps, read } = mk(JSON.stringify({ ...DEFAULT_CONFIG, excluded_models: ["hy3", "gpt-5.4"] }))
+    expect(setModelExcluded(deps, "gpt-5.4", false).ok).toBe(true)
+    const parsed = JSON.parse(read()!)
+    expect(parsed.excluded_models).toEqual(["hy3"])
+    expect(parsed.refresh_minutes).toBe(DEFAULT_CONFIG.refresh_minutes)
+  })
+
+  it("setModelExcluded rejects an empty id without writing", () => {
+    const { deps, read } = mk(JSON.stringify(DEFAULT_CONFIG))
+    expect(setModelExcluded(deps, "", true).ok).toBe(false)
+    expect(read()).toBe(JSON.stringify(DEFAULT_CONFIG))
+  })
+
+  it("setModelExcluded tolerates a corrupted non-array excluded_models", () => {
+    // A hand-edited file may carry null here; the write must not throw and
+    // falls back to the shipped exclusions before adding the new id.
+    const { deps, read } = mk(JSON.stringify({ ...DEFAULT_CONFIG, excluded_models: null }))
+    const r = setModelExcluded(deps, "gpt-5.4", true)
+    expect(r.ok).toBe(true)
+    expect(JSON.parse(read()!).excluded_models).toEqual([...DEFAULT_CONFIG.excluded_models, "gpt-5.4"])
+  })
+
+  it("setSettings writes both fields in one pass and rejects a bad interval", () => {
+    const { deps, read } = mk(JSON.stringify(DEFAULT_CONFIG))
+    expect(setSettings(deps, 20, true).ok).toBe(true)
+    const parsed = JSON.parse(read()!)
+    expect(parsed.refresh_minutes).toBe(20)
+    expect(parsed.overwrite_config).toBe(true)
+    expect(setSettings(deps, 99, false).ok).toBe(false)
+    // The rejected call must not have changed the file.
+    expect(JSON.parse(read()!).refresh_minutes).toBe(20)
   })
 })

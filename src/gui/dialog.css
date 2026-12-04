@@ -74,8 +74,8 @@
 
 /*
  * Rate-limit notices. Colors derive from currentColor so they track the active
- * theme; the previous hard-coded light text washed out on light themes and the
- * message line carried a second opacity cut. Body text stays at full contrast.
+ * theme. The raw upstream message lives in the card's title (hover), not a
+ * rendered line, so extra limits do not stack height. Body text stays legible.
  */
 .cq-rl-card {
   padding: 11px 13px;
@@ -93,11 +93,6 @@
   font-variant-numeric: tabular-nums;
   margin-bottom: 4px;
 }
-.cq-rl-msg {
-  font-size: 11px;
-  line-height: 1.5;
-  word-break: break-word;
-}
 
 /* Current model: a red alert that stays legible on light and dark themes. */
 .cq-rl-alert {
@@ -107,7 +102,6 @@
   box-shadow: inset 0 1px 0 color-mix(in oklab, #ff7a7a 22%, transparent);
 }
 .cq-rl-alert .cq-rl-head { color: color-mix(in oklab, #ff7a7a 55%, currentColor); }
-.cq-rl-alert .cq-rl-msg { color: color-mix(in oklab, currentColor 88%, #ff7a7a); }
 
 /* Other models: a calm amber note, still fully readable. */
 .cq-rl-normal {
@@ -117,7 +111,6 @@
   box-shadow: inset 0 1px 0 color-mix(in oklab, currentColor 10%, transparent);
 }
 .cq-rl-normal .cq-rl-head { color: color-mix(in oklab, #ffb84d 45%, currentColor); }
-.cq-rl-normal .cq-rl-msg { color: color-mix(in oklab, currentColor 82%, transparent); }
 
 /* Detail rows — soften the separators, keep numbers crisp. */
 .cq-row {
