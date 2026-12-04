@@ -179,8 +179,9 @@ export function ensureConfigFile(deps: EnsureConfigDeps = {}): EnsureConfigResul
   const write = deps.writeFile ?? ((p: string, content: string) => writeFileSync(p, content, "utf8"))
   // The opt-in flag is the one key a rewrite must carry over: dropping it would
   // silently unsubscribe the file from future upgrades.
+  // Same layout as a settings write: models sorted, one mapping per line.
   const render = (overwrite: boolean) =>
-    `${JSON.stringify({ ...DEFAULT_CONFIG, overwrite_config: overwrite, plugin_version: currentVersion }, null, 2)}\n`
+    serializeConfig({ ...DEFAULT_CONFIG, overwrite_config: overwrite, plugin_version: currentVersion })
 
   if (exists(path)) {
     const read = deps.readFile ?? ((p: string) => readFileSync(p, "utf8"))
@@ -416,11 +417,42 @@ function writeConfigField(
   const next = mutate(base)
   try {
     mkdir(dirname(path))
-    write(path, `${JSON.stringify(next, null, 2)}\n`)
+    write(path, serializeConfig(next))
     return { ok: true }
   } catch (error) {
     return { ok: false, error: String((error as Error)?.message ?? error) }
   }
+}
+
+/**
+ * Render the config for disk. `models` is the one field users scan by eye: its
+ * entries are sorted by id and each mapping sits on one compact line, while
+ * every other field keeps the usual two-space layout.
+ *
+ * The models object is serialised to a placeholder string first, then swapped
+ * for the real block after `JSON.stringify` lays out the rest. A sentinel is
+ * used instead of bracket scanning so a `{`/`}` inside a string value cannot
+ * confuse it; the sentinel is unique and never appears in user data.
+ */
+function serializeConfig(cfg: ConfigFile): string {
+  const models = isRecord(cfg.models) ? cfg.models : undefined
+  if (!models) return `${JSON.stringify(cfg, null, 2)}\n`
+  const SENTINEL = "__codebuddy_models_placeholder__"
+  const withPlaceholder: Record<string, unknown> = { ...cfg, models: SENTINEL }
+  const body = JSON.stringify(withPlaceholder, null, 2)
+  const token = `"${SENTINEL}"`
+  const at = body.indexOf(token)
+  // Fallback: never emit an invalid file if the placeholder ever went missing.
+  if (at === -1) return `${JSON.stringify(cfg, null, 2)}\n`
+  return `${body.slice(0, at)}${renderModels(models)}${body.slice(at + token.length)}\n`
+}
+
+/** `{ "id": { "provider": "…", "model": "…" }, … }`, ids ascending, one per line. */
+function renderModels(models: Record<string, unknown>): string {
+  const ids = Object.keys(models).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0))
+  if (ids.length === 0) return "{}"
+  const lines = ids.map((id) => `    ${JSON.stringify(id)}: ${JSON.stringify(models[id]) ?? "null"}`)
+  return `{\n${lines.join(",\n")}\n  }`
 }
 
 /** Write `refresh_minutes`; only an integer in 1..30 is accepted. */

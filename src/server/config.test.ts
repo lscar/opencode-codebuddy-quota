@@ -553,6 +553,29 @@ describe("setModelMapping", () => {
     expect(setModelMapping(deps, "m", { provider: "c", model: "" }).ok).toBe(false)
     expect(read()).toBe("{}")
   })
+
+  it("writes models sorted by id, one mapping per line, compact", () => {
+    const existing = JSON.stringify({
+      ...DEFAULT_CONFIG,
+      models: {
+        zeta: { provider: "z", model: "z" },
+        alpha: { provider: "a", model: "a" },
+        mike: { provider: "m", model: "m" },
+      },
+    })
+    const { deps, read } = mk(existing)
+    expect(setModelMapping(deps, "beta", { provider: "b", model: "b" }).ok).toBe(true)
+    const text = read()!
+    // Order: id ascending, case-insensitive tie.
+    const order = [...text.matchAll(/^ {4}"([^"]+)": \{/gm)].map((m) => m[1])
+    expect(order).toEqual(["alpha", "beta", "mike", "zeta"])
+    // Each mapping lives on exactly one compact line.
+    expect(text).toContain(`"alpha": {"provider":"a","model":"a"}`)
+    expect(text).toContain(`"beta": {"provider":"b","model":"b"}`)
+    // Non-models fields keep the normal 2-space layout.
+    expect(text).toContain(`"refresh_minutes": ${DEFAULT_CONFIG.refresh_minutes}`)
+    expect(JSON.parse(text).models.beta).toEqual({ provider: "b", model: "b" })
+  })
 })
 
 describe("settings writes: excluded_models and overwrite_config", () => {

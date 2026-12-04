@@ -203,6 +203,9 @@ export function makeRpcHandlers(deps: HandlerDeps): RpcHandlers {
           })
         }
       }
+      // Sorted by id ascending: the settings list and the config file then show
+      // the same order, so the two views never disagree.
+      models.sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))
       return { models }
     },
     async listModelsDev() {

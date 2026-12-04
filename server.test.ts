@@ -504,8 +504,28 @@ describe("settings RPC handlers", () => {
       models: Array<{ id: string; name: string; mapped: boolean; excluded: boolean }>
     }
     expect(out.models).toHaveLength(2)
-    expect(out.models).toContainEqual({ id: "gpt-5.4", name: "GPT", mapped: true, excluded: false })
-    expect(out.models).toContainEqual({ id: "glm-5.3", name: "GLM", mapped: false, excluded: true })
+    // Sorted by id ascending so the settings list and the config file agree.
+    expect(out.models).toEqual([
+      { id: "glm-5.3", name: "GLM", mapped: false, excluded: true },
+      { id: "gpt-5.4", name: "GPT", mapped: true, excluded: false },
+    ])
+  })
+
+  it("listModels sorts models by id, not by catalog order", async () => {
+    const cn = [
+      { id: "zeta", name: "Zeta", credits: null, imageInput: true, efforts: ["high"], defaultEffort: "high" },
+      { id: "alpha", name: "Alpha", credits: null, imageInput: true, efforts: ["high"], defaultEffort: "high" },
+      { id: "Mike", name: "Mike", credits: null, imageInput: true, efforts: ["high"], defaultEffort: "high" },
+    ]
+    const handlers = makeRpcHandlers({
+      ...baseDeps(),
+      getCatalog: () => cn,
+      loadConfig: () => DEFAULT_CONFIG,
+    })
+    const out = (await (handlers as unknown as { listModels(): Promise<unknown> }).listModels()) as {
+      models: Array<{ id: string }>
+    }
+    expect(out.models.map((m) => m.id)).toEqual(["Mike", "alpha", "zeta"])
   })
 
   it("listModels returns an empty list when no catalog is cached", async () => {

@@ -194,7 +194,13 @@ export function registerSettings(ctx: Ctx, store: Store): void {
   const mappingSection = (): JSX.Element => (
     <Section
       title="模型"
-      footer={<span>列出上游下发且当前可用的全部模型；过滤开关写入 excluded_models，映射对所有模型可改；改动在重启 OpenCode 后生效。</span>}
+      footer={
+        <ul style={{ margin: "0", padding: "0 0 0 18px", "line-height": "1.7" }}>
+          <li>列出上游下发且当前可用的全部模型，按名称升序排列</li>
+          <li>过滤开关写入 excluded_models，被过滤的模型不会加入本地 provider</li>
+          <li>所有模型均可编辑映射（修改后重启 OpenCode 生效）</li>
+        </ul>
+      }
     >
       {models().length === 0 ? (
         <Row
