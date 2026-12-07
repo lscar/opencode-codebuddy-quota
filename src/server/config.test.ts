@@ -623,12 +623,30 @@ describe("settings writes: excluded_models and overwrite_config", () => {
 
   it("setSettings writes both fields in one pass and rejects a bad interval", () => {
     const { deps, read } = mk(JSON.stringify(DEFAULT_CONFIG))
-    expect(setSettings(deps, 20, true).ok).toBe(true)
+    expect(setSettings(deps, 20, true, true).ok).toBe(true)
     const parsed = JSON.parse(read()!)
     expect(parsed.refresh_minutes).toBe(20)
     expect(parsed.overwrite_config).toBe(true)
-    expect(setSettings(deps, 99, false).ok).toBe(false)
+    expect(setSettings(deps, 99, false, true).ok).toBe(false)
     // The rejected call must not have changed the file.
     expect(JSON.parse(read()!).refresh_minutes).toBe(20)
+  })
+
+  it("setSettings persists auto_checkin and loadConfig reads it back", () => {
+    const { deps, read } = mk(JSON.stringify(DEFAULT_CONFIG))
+    expect(setSettings(deps, 10, false, false).ok).toBe(true)
+    expect(JSON.parse(read()!).auto_checkin).toBe(false)
+    expect(loadConfig({ configPath: "x.json", readFile: read }).auto_checkin).toBe(false)
+  })
+})
+
+describe("auto_checkin", () => {
+  it("defaults to true", () => {
+    expect(DEFAULT_CONFIG.auto_checkin).toBe(true)
+  })
+
+  it("a malformed value keeps the default", () => {
+    const c = loadConfig({ configPath: "x.json", readFile: () => '{"auto_checkin":"yes"}' })
+    expect(c.auto_checkin).toBe(true)
   })
 })

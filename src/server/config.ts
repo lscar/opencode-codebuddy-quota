@@ -44,6 +44,12 @@ export interface QuotaConfig {
    * fresher but polls more; bounded to a sane 1..30 range.
    */
   refresh_minutes: number
+  /**
+   * Check the daily check-in once, five minutes after startup. On by default:
+   * the startup check is the only way a desktop user ever gets checked in
+   * without opening the CodeBuddy client.
+   */
+  auto_checkin: boolean
 }
 
 /**
@@ -110,6 +116,7 @@ export const DEFAULT_CONFIG: QuotaConfig = {
   local_embedding_model: "",
   overwrite_config: false,
   refresh_minutes: 10,
+  auto_checkin: true,
 }
 
 export const CONFIG_FILE_NAME = "codebuddy-quota.json"
@@ -353,6 +360,7 @@ export function loadConfig(deps: LoadConfigDeps = {}): QuotaConfig {
       optionalString(parsed.local_embedding_model) ?? DEFAULT_CONFIG.local_embedding_model,
     overwrite_config: overwrite ?? DEFAULT_CONFIG.overwrite_config,
     refresh_minutes: refreshMinutes(parsed.refresh_minutes) ?? DEFAULT_CONFIG.refresh_minutes,
+    auto_checkin: typeof parsed.auto_checkin === "boolean" ? parsed.auto_checkin : DEFAULT_CONFIG.auto_checkin,
   }
 }
 
@@ -503,14 +511,16 @@ export function setModelExcluded(
 }
 
 /**
- * Write refresh_minutes and overwrite_config in one pass. The handler fills the
- * untouched field from the disk snapshot, so a single read→mutate→write persists
- * the caller's one change without disturbing the other field.
+ * Write refresh_minutes, overwrite_config and auto_checkin in one pass. The
+ * handler fills the untouched fields from the disk snapshot, so a single
+ * read→mutate→write persists the caller's one change without disturbing the
+ * others.
  */
 export function setSettings(
   deps: WriteConfigDeps,
   minutes: number,
   overwriteConfig: boolean,
+  autoCheckin: boolean,
 ): WriteConfigResult {
   if (refreshMinutes(minutes) === undefined) {
     return { ok: false, error: "refresh_minutes must be an integer from 1 to 30" }
@@ -519,5 +529,6 @@ export function setSettings(
     ...cfg,
     refresh_minutes: minutes,
     overwrite_config: overwriteConfig,
+    auto_checkin: autoCheckin,
   }))
 }

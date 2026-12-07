@@ -87,16 +87,16 @@ describe("RPC handler assembly", () => {
       refreshMinutes: 7, overwriteConfig: true,
       loadConfig: () => ({ ...DEFAULT_CONFIG, refresh_minutes: 20, overwrite_config: false }),
     })
-    expect(await handlers.config()).toEqual({ refreshMinutes: 20, overwrite_config: false })
+    expect(await handlers.config()).toEqual({ refreshMinutes: 20, overwrite_config: false, auto_checkin: true })
   })
 
   it("config falls back to boot scalars then defaults when loadConfig is absent", async () => {
     const handlers = makeRpcHandlers({
       store: fakeStore(), source: fakeSource(), log: () => {}, refreshMinutes: 7, overwriteConfig: true,
     })
-    expect(await handlers.config()).toEqual({ refreshMinutes: 7, overwrite_config: true })
+    expect(await handlers.config()).toEqual({ refreshMinutes: 7, overwrite_config: true, auto_checkin: true })
     const bare = makeRpcHandlers({ store: fakeStore(), source: fakeSource(), log: () => {} })
-    expect(await bare.config()).toEqual({ refreshMinutes: 10, overwrite_config: false })
+    expect(await bare.config()).toEqual({ refreshMinutes: 10, overwrite_config: false, auto_checkin: true })
   })
 
   it("persists an explicitly requested site (B2 wiring)", async () => {
@@ -290,7 +290,7 @@ describe("settings RPC handlers", () => {
       { refreshMinutes: 15, overwrite_config: true },
     )
     expect(got).toEqual({ r: 15, o: true })
-    expect(out).toEqual({ ok: true, refreshMinutes: 15, overwrite_config: true, error: null })
+    expect(out).toEqual({ ok: true, refreshMinutes: 15, overwrite_config: true, auto_checkin: true, error: null })
   })
 
   it("setConfig keeps the disk overwrite value when the key is omitted", async () => {
@@ -306,7 +306,7 @@ describe("settings RPC handlers", () => {
       { refreshMinutes: 15 },
     )
     expect(got.o).toBe(false)
-    expect(out).toEqual({ ok: true, refreshMinutes: 15, overwrite_config: false, error: null })
+    expect(out).toEqual({ ok: true, refreshMinutes: 15, overwrite_config: false, auto_checkin: true, error: null })
   })
 
   it("setConfig rejects a non-boolean overwrite_config without writing", async () => {
@@ -320,7 +320,7 @@ describe("settings RPC handlers", () => {
       { refreshMinutes: 15, overwrite_config: "yes" },
     )
     expect(called).toBe(false)
-    expect(out).toEqual({ ok: false, refreshMinutes: 10, overwrite_config: false, error: "overwrite_config must be a boolean" })
+    expect(out).toEqual({ ok: false, refreshMinutes: 10, overwrite_config: false, auto_checkin: true, error: "overwrite_config must be a boolean" })
   })
 
   it("setConfig rejects an out-of-range value without calling the writer", async () => {
@@ -334,7 +334,7 @@ describe("settings RPC handlers", () => {
       { refreshMinutes: 99 },
     )
     expect(called).toBe(false)
-    expect(out).toEqual({ ok: false, refreshMinutes: 20, overwrite_config: false, error: "refresh_minutes must be an integer from 1 to 30" })
+    expect(out).toEqual({ ok: false, refreshMinutes: 20, overwrite_config: false, auto_checkin: true, error: "refresh_minutes must be an integer from 1 to 30" })
   })
 
   it("setConfig returns current disk values on write failure, not boot scalars", async () => {
@@ -348,7 +348,7 @@ describe("settings RPC handlers", () => {
     const out = await (handlers as unknown as { setConfig(i: unknown): Promise<unknown> }).setConfig(
       { refreshMinutes: 15, overwrite_config: false },
     )
-    expect(out).toEqual({ ok: false, refreshMinutes: 20, overwrite_config: true, error: "disk full" })
+    expect(out).toEqual({ ok: false, refreshMinutes: 20, overwrite_config: true, auto_checkin: true, error: "disk full" })
   })
 
   it("setConfig with an empty object does not write the config", async () => {
@@ -360,7 +360,7 @@ describe("settings RPC handlers", () => {
     })
     const out = await (handlers as unknown as { setConfig(i: unknown): Promise<unknown> }).setConfig({})
     expect(called).toBe(false)
-    expect(out).toEqual({ ok: true, refreshMinutes: 20, overwrite_config: true, error: null })
+    expect(out).toEqual({ ok: true, refreshMinutes: 20, overwrite_config: true, auto_checkin: true, error: null })
   })
 
   it("setConfig preserves the untouched field's disk value (partial updates)", async () => {
@@ -399,9 +399,9 @@ describe("settings RPC handlers", () => {
       },
     })
     const call = (i: unknown) => (handlers as unknown as { setConfig(i: unknown): Promise<unknown> }).setConfig(i)
-    expect(await call({ refreshMinutes: 10, overwrite_config: true })).toEqual({ ok: true, refreshMinutes: 10, overwrite_config: true, error: null })
+    expect(await call({ refreshMinutes: 10, overwrite_config: true })).toEqual({ ok: true, refreshMinutes: 10, overwrite_config: true, auto_checkin: true, error: null })
     // Disk is now overwrite=true; the failed OFF write must report true back.
-    expect(await call({ refreshMinutes: 10, overwrite_config: false })).toEqual({ ok: false, refreshMinutes: 10, overwrite_config: true, error: "disk full" })
+    expect(await call({ refreshMinutes: 10, overwrite_config: false })).toEqual({ ok: false, refreshMinutes: 10, overwrite_config: true, auto_checkin: true, error: "disk full" })
   })
 
   it("setModelMapping forwards codebuddyId/provider/model", async () => {

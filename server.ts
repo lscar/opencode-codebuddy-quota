@@ -240,7 +240,8 @@ export default Plugin.define({
       source,
       log,
       rateLimitStore,
-      setSettings: (refreshMinutes, overwriteConfig) => setSettings({}, refreshMinutes, overwriteConfig),
+      setSettings: (refreshMinutes, overwriteConfig, autoCheckin) =>
+        setSettings({}, refreshMinutes, overwriteConfig, autoCheckin),
       setModelMapping: (id, mapping) => setModelMapping({}, id, mapping),
       setModelExcluded: (id, excluded) => setModelExcluded({}, id, excluded),
       getCatalog: (site) => catalogBySite.get(site) ?? null,

@@ -40,5 +40,6 @@
   "embedding_model": "bge-m3",
   "local_embedding_model": "",
   "overwrite_config": false,
-  "refresh_minutes": 10
+  "refresh_minutes": 10,
+  "auto_checkin": true
 }

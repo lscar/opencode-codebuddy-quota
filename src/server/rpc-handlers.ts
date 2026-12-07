@@ -22,8 +22,8 @@ const validBool = (v: unknown, fallback: boolean): boolean =>
 export interface RpcHandlers {
   read(input: unknown, context: { signal: AbortSignal }): Promise<WireReading>
   login(input: unknown): Promise<{ ok: boolean; error: string | null }>
-  config(): Promise<{ refreshMinutes: number; overwrite_config: boolean }>
-  setConfig(input: unknown): Promise<{ ok: boolean; refreshMinutes: number; overwrite_config: boolean; error: string | null }>
+  config(): Promise<{ refreshMinutes: number; overwrite_config: boolean; auto_checkin: boolean }>
+  setConfig(input: unknown): Promise<{ ok: boolean; refreshMinutes: number; overwrite_config: boolean; auto_checkin: boolean; error: string | null }>
   setModelMapping(input: unknown): Promise<{ ok: boolean; error: string | null }>
   setModelExcluded(input: unknown): Promise<{ ok: boolean; error: string | null }>
   listUnmapped(input: unknown): Promise<{ models: Array<{ id: string; name: string }> }>
@@ -53,8 +53,8 @@ export interface HandlerDeps {
   overwriteConfig?: boolean
   /** Best-effort source of model-level rate limits; absent yields an empty list. */
   rateLimitStore?: RateLimitStore
-  /** Persist refresh_minutes + overwrite_config in one atomic write. */
-  setSettings?: (refreshMinutes: number, overwriteConfig: boolean) => WriteConfigResult
+  /** Persist refresh_minutes + overwrite_config + auto_checkin in one atomic write. */
+  setSettings?: (refreshMinutes: number, overwriteConfig: boolean, autoCheckin: boolean) => WriteConfigResult
   /** Persist one model mapping; absent makes `setModelMapping` report failure. */
   setModelMapping?: (codebuddyId: string, mapping: ModelMapping) => WriteConfigResult
   /** Persist a model's excluded flag; absent makes `setModelExcluded` report failure. */
@@ -106,24 +106,28 @@ export function makeRpcHandlers(deps: HandlerDeps): RpcHandlers {
       return {
         refreshMinutes: validMinutes(cfg?.refresh_minutes, deps.refreshMinutes ?? 10),
         overwrite_config: validBool(cfg?.overwrite_config, deps.overwriteConfig ?? false),
+        auto_checkin: validBool(cfg?.auto_checkin, true),
       }
     },
     async setConfig(input) {
-      const { refreshMinutes: value, overwrite_config } = (input ?? {}) as {
-        refreshMinutes?: unknown; overwrite_config?: unknown
+      const { refreshMinutes: value, overwrite_config, auto_checkin } = (input ?? {}) as {
+        refreshMinutes?: unknown; overwrite_config?: unknown; auto_checkin?: unknown
       }
       // Disk is authoritative for the field this call does not touch: a caller
       // changing only the switch cannot clobber a concurrently written interval.
       const disk = deps.loadConfig?.()
       const prevRefresh = validMinutes(disk?.refresh_minutes, deps.refreshMinutes ?? 10)
       const prevOverwrite = validBool(disk?.overwrite_config, deps.overwriteConfig ?? false)
+      const prevAuto = validBool(disk?.auto_checkin, true)
       const hasRefresh = value !== undefined
       const hasOverwrite = overwrite_config !== undefined
+      const hasAuto = auto_checkin !== undefined
       // Nothing to change: avoid a pointless full-file rewrite of the user's
       // config (an empty object is schema-legal now that both fields are optional).
-      if (!hasRefresh && !hasOverwrite) {
+      if (!hasRefresh && !hasOverwrite && !hasAuto) {
         return {
-          ok: true, refreshMinutes: prevRefresh, overwrite_config: prevOverwrite, error: null,
+          ok: true, refreshMinutes: prevRefresh, overwrite_config: prevOverwrite,
+          auto_checkin: prevAuto, error: null,
         }
       }
       // Validate the fields actually supplied. The host checks the schema, but
@@ -131,25 +135,33 @@ export function makeRpcHandlers(deps: HandlerDeps): RpcHandlers {
       if (hasRefresh && (typeof value !== "number" || !Number.isInteger(value) || value < 1 || value > 30)) {
         return {
           ok: false, refreshMinutes: prevRefresh, overwrite_config: prevOverwrite,
-          error: "refresh_minutes must be an integer from 1 to 30",
+          auto_checkin: prevAuto, error: "refresh_minutes must be an integer from 1 to 30",
         }
       }
       if (hasOverwrite && typeof overwrite_config !== "boolean") {
         return {
           ok: false, refreshMinutes: prevRefresh, overwrite_config: prevOverwrite,
-          error: "overwrite_config must be a boolean",
+          auto_checkin: prevAuto, error: "overwrite_config must be a boolean",
+        }
+      }
+      if (hasAuto && typeof auto_checkin !== "boolean") {
+        return {
+          ok: false, refreshMinutes: prevRefresh, overwrite_config: prevOverwrite,
+          auto_checkin: prevAuto, error: "auto_checkin must be a boolean",
         }
       }
       const nextRefresh = hasRefresh ? (value as number) : prevRefresh
       const nextOverwrite = hasOverwrite ? (overwrite_config as boolean) : prevOverwrite
+      const nextAuto = hasAuto ? (auto_checkin as boolean) : prevAuto
       // One read→mutate→write persists the caller's single change; the untouched
       // field is carried forward from the disk snapshot, never from a stale UI.
-      const result = deps.setSettings?.(nextRefresh, nextOverwrite)
+      const result = deps.setSettings?.(nextRefresh, nextOverwrite, nextAuto)
         ?? { ok: false, error: "settings editing is unavailable" }
       return {
         ok: result.ok,
         refreshMinutes: result.ok ? nextRefresh : prevRefresh,
         overwrite_config: result.ok ? nextOverwrite : prevOverwrite,
+        auto_checkin: result.ok ? nextAuto : prevAuto,
         error: result.ok ? null : (result.error ?? "could not write the config"),
       }
     },
