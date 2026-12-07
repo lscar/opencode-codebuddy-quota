@@ -253,3 +253,84 @@ describe("createTokenStore.ensureFresh", () => {
     expect(store.get("cn")?.refreshToken).toBe("r-new")
   })
 })
+
+describe("multi-account", () => {
+  const two = (): TokenCache => ({
+    accounts: {
+      cn: [auth({ id: "cn:u2", uid: "u2" }), auth()],
+      intl: [auth({ id: "intl:u3", uid: "u3" })],
+    },
+    activeId: { cn: "cn:u1", intl: "intl:u3" },
+    selected: "cn",
+  })
+
+  const store = (initial: TokenCache = two()) => {
+    let current = initial
+    let writes = 0
+    const s = createTokenStore({
+      load: () => current,
+      persist: (c) => { current = c; writes += 1 },
+    })
+    return { s, read: () => current, writes: () => writes }
+  }
+
+  it("selectAccount switches the active account within the site", () => {
+    const { s } = store()
+    expect(s.selectAccount("cn", "cn:u2")).toBe(true)
+    expect(s.get("cn")?.uid).toBe("u2")
+    expect(s.get("intl")?.uid).toBe("u3")
+  })
+
+  it("selectAccount rejects an id that belongs to another site", () => {
+    const { s, read } = store()
+    expect(s.selectAccount("cn", "intl:u3")).toBe(false)
+    expect(read().activeId.cn).toBe("cn:u1")
+    expect(s.get("cn")?.uid).toBe("u1")
+  })
+
+  it("selectAccount rejects an unknown id", () => {
+    const { s } = store()
+    expect(s.selectAccount("cn", "cn:nope")).toBe(false)
+  })
+
+  it("renameAccount stores a clearable alias", () => {
+    const { s } = store()
+    expect(s.renameAccount("cn", "cn:u2", "主号")).toBe(true)
+    expect(s.aliasOf("cn", "cn:u2")).toBe("主号")
+    expect(s.aliasOf("cn", "cn:u1")).toBeNull()
+    expect(s.renameAccount("cn", "cn:u2", "")).toBe(true)
+    expect(s.aliasOf("cn", "cn:u2")).toBeNull()
+  })
+
+  it("removeAccount refuses the active account without writing", () => {
+    const { s, read, writes } = store()
+    expect(s.removeAccount("cn", "cn:u1")).toBe(false)
+    expect(read().accounts.cn.length).toBe(2)
+    expect(writes()).toBe(0)
+  })
+
+  it("removeAccount deletes an inactive account and its alias", () => {
+    const { s, read } = store()
+    s.renameAccount("cn", "cn:u2", "备用")
+    expect(s.removeAccount("cn", "cn:u2")).toBe(true)
+    expect(read().accounts.cn.map((a) => a.id)).toEqual(["cn:u1"])
+    expect(s.aliasOf("cn", "cn:u2")).toBeNull()
+  })
+
+  it("removeAccount rejects an unknown id", () => {
+    const { s } = store()
+    expect(s.removeAccount("cn", "cn:nope")).toBe(false)
+  })
+
+  it("aliases persist through writeCache/readCache", () => {
+    let text = ""
+    writeCache({ ...two(), aliases: { "cn:u2": "主号" } }, (_p, data) => { text = data })
+    expect(readCache(() => text).aliases).toEqual({ "cn:u2": "主号" })
+    expect(readCache(() => JSON.stringify(two())).aliases).toEqual({})
+  })
+
+  it("readCache drops malformed aliases", () => {
+    const raw = JSON.stringify({ ...two(), aliases: { "cn:u1": 123, "cn:u2": "备用" } })
+    expect(readCache(() => raw).aliases).toEqual({ "cn:u2": "备用" })
+  })
+})

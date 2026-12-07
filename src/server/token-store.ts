@@ -5,11 +5,16 @@ import type { Site } from "../shared"
 import { refreshHeaders } from "./headers"
 import type { SiteAuth } from "./login"
 
-/** Two-site cache. `accounts`/`activeId` reserve room for future multi-account. */
+/**
+ * Two-site cache. `accounts`/`activeId` reserve room for future multi-account.
+ * `aliases` maps an account id to a display name; it is optional so hand-written
+ * test literals (and old cache files) need no migration.
+ */
 export interface TokenCache {
   accounts: Record<Site, SiteAuth[]>
   activeId: Record<Site, string | null>
   selected: Site
+  aliases?: Record<string, string>
 }
 
 export const CACHE_FILENAME = "codebuddy-quota-auth.json"
@@ -23,7 +28,18 @@ const emptyCache = (): TokenCache => ({
   accounts: { cn: [], intl: [] },
   activeId: { cn: null, intl: null },
   selected: "cn",
+  aliases: {},
 })
+
+/** Keep only well-formed aliases: a hand-edited cache must not inject numbers. */
+const readAliases = (value: unknown): Record<string, string> => {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return {}
+  const out: Record<string, string> = {}
+  for (const [key, entry] of Object.entries(value as Record<string, unknown>)) {
+    if (typeof entry === "string" && entry.length > 0) out[key] = entry
+  }
+  return out
+}
 
 type ReadFile = () => string
 type WriteFile = (path: string, data: string) => void
@@ -88,6 +104,7 @@ export function readCache(readFile?: ReadFile): TokenCache {
       accounts: { cn, intl },
       activeId: { cn: pick(active.cn, cn), intl: pick(active.intl, intl) },
       selected: selectSite,
+      aliases: readAliases(parsed.aliases),
     }
   }
 
@@ -102,6 +119,7 @@ export function readCache(readFile?: ReadFile): TokenCache {
     accounts,
     activeId: { cn: cn?.id ?? null, intl: intl?.id ?? null },
     selected: isSite(parsed.selected) ? parsed.selected : "cn",
+    aliases: readAliases(parsed.aliases),
   }
 }
 
@@ -181,6 +199,13 @@ export interface TokenStore {
   ensureFresh(site: Site): Promise<SiteAuth>
   archive(auth: SiteAuth): void
   select(site: Site): void
+  /** Switch the active account inside one site. False when id is unknown or from another site. */
+  selectAccount(site: Site, id: string): boolean
+  /** Set or clear (empty string) an account's display alias. */
+  renameAccount(site: Site, id: string, alias: string): boolean
+  /** Remove an inactive account. The currently active account cannot be removed. */
+  removeAccount(site: Site, id: string): boolean
+  aliasOf(site: Site, id: string): string | null
   all(): TokenCache
   /** True when the last refresh for this site failed (in-memory only). */
   refreshFailed(site: Site): boolean
@@ -223,6 +248,40 @@ export function createTokenStore(deps: StoreDeps = {}): TokenStore {
         cache = { ...cache, selected: site }
         save()
       }
+    },
+    selectAccount: (site, id) => {
+      if (!cache.accounts[site].some((a) => a.id === id)) return false
+      if (cache.activeId[site] === id) return true
+      cache = { ...cache, activeId: { ...cache.activeId, [site]: id } }
+      save()
+      return true
+    },
+    renameAccount: (site, id, alias) => {
+      if (!cache.accounts[site].some((a) => a.id === id)) return false
+      const aliases = { ...(cache.aliases ?? {}) }
+      if (alias) aliases[id] = alias
+      else delete aliases[id]
+      cache = { ...cache, aliases }
+      save()
+      return true
+    },
+    removeAccount: (site, id) => {
+      if (cache.activeId[site] === id) return false
+      const list = cache.accounts[site]
+      if (!list.some((a) => a.id === id)) return false
+      const aliases = { ...(cache.aliases ?? {}) }
+      delete aliases[id]
+      cache = {
+        ...cache,
+        accounts: { ...cache.accounts, [site]: list.filter((a) => a.id !== id) },
+        aliases,
+      }
+      save()
+      return true
+    },
+    aliasOf: (site, id) => {
+      const expected = site === "intl" ? "intl:" : "cn:"
+      return id.startsWith(expected) ? ((cache.aliases ?? {})[id] ?? null) : null
     },
     refreshFailed: (site) => refreshErrors[site],
     ensureFresh: (site) => {
