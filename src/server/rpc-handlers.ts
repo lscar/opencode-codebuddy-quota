@@ -97,7 +97,7 @@ export function makeRpcHandlers(deps: HandlerDeps): RpcHandlers {
       const rateLimits: RateLimitInfo[] = (deps.rateLimitStore?.list(site) ?? []).map(
         ({ site: s, model, message, unlockAt }) => ({ site: s, model, message, unlockAt }),
       )
-      return toWireReading(reading, { site, sites: siteInfo(state, (s) => deps.store.refreshFailed(s)).sites }, rateLimits)
+      return toWireReading(reading, { site, sites: siteInfo(state, (s) => deps.store.refreshFailed(s), (s, id) => deps.store.aliasOf(s, id)).sites }, rateLimits)
     },
     async config() {
       // Read from disk every call, and validate: a boot scalar or a hand-edited

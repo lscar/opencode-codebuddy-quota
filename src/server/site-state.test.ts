@@ -67,4 +67,20 @@ describe("siteInfo", () => {
     expect(intl.accounts).toEqual([])
     expect(intl.activeId).toBe(null)
   })
+
+  it("uses an alias when one is set, and the uid otherwise", () => {
+    let c = archive(empty(), auth())
+    c = archive(c, auth({ id: "cn:u2", uid: "u2" }))
+    const aliasOf = (_site: "cn" | "intl", id: string) => (id === "cn:u2" ? "主号" : null)
+    const info = siteInfo(c, undefined, aliasOf)
+    const cn = info.sites.find((s) => s.site === "cn")!
+    expect(cn.accounts.map((a) => a.label)).toEqual(["u1", "主号"])
+  })
+
+  it("still shows uids when no alias resolver is given", () => {
+    let c = archive(empty(), auth())
+    c = archive(c, auth({ id: "cn:u2", uid: "u2" }))
+    const cn = siteInfo(c).sites.find((s) => s.site === "cn")!
+    expect(cn.accounts.map((a) => a.label)).toEqual(["u1", "u2"])
+  })
 })

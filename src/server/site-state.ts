@@ -37,15 +37,17 @@ export function currentSite(
 }
 
 /** SiteInfo for the GUI: availability + account briefs (never tokens). */
+/** `aliasOf` resolves a display name per account; absent means use the uid. */
 export function siteInfo(
   cache: TokenCache,
   refreshFailed?: (site: Site) => boolean,
+  aliasOf?: (site: Site, id: string) => string | null,
 ): { sites: SiteInfo[]; selected: Site } {
   const sites: SiteInfo[] = (["cn", "intl"] as Site[]).map((site) => {
     const account = activeAccount(cache, site)
     const accounts: AccountBrief[] = cache.accounts[site].map((a) => ({
       id: a.id,
-      label: a.uid,
+      label: aliasOf?.(site, a.id) || a.uid,
     }))
     return {
       site,
