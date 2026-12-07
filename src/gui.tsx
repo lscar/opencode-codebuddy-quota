@@ -77,6 +77,10 @@ export default Plugin.define({
     // quota signal, not store.read(): the latter is a plain variable that Solid
     // never tracks, so the dot froze on the first "needs login" verdict.
     const needsLogin = () => quota().sites.some((s) => !s.available)
+    // Amber "!" when the active account has an open activity but today's claim
+    // is not recorded. It is informational only: pointer-events none keeps the
+    // whole capsule a single click target that opens the dialog.
+    const checkinPending = () => quota().checkin?.pending === true
 
     // The capsule lives on the session header row — the only surface the
     // side-tabs layout leaves a plugin. See the design notes for why.
@@ -126,6 +130,28 @@ export default Plugin.define({
                 border: "1.5px solid transparent",
               }}
             />
+          )}
+          {checkinPending() && !needsLogin() && (
+            <span
+              aria-hidden="true"
+              style={{
+                position: "absolute",
+                top: "-4px",
+                right: "-3px",
+                width: "12px",
+                height: "12px",
+                "border-radius": "50%",
+                background: "#ffb84d",
+                color: "#1a1a1a",
+                "font-size": "10px",
+                "font-weight": "800",
+                "line-height": "12px",
+                "text-align": "center",
+                "pointer-events": "none",
+              }}
+            >
+              !
+            </span>
           )}
         </button>
       ),
