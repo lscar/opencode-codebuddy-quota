@@ -20,6 +20,9 @@ import type { ModelsDevCatalog } from "./src/server/pricing"
 import { latestTaggedVersion } from "./src/server/package-version"
 import { createProxy } from "./src/server/proxy"
 import { createQuotaSource } from "./src/server/quota-source"
+import { createCheckinSource } from "./src/server/checkin-source"
+import { isChecked, localDate, markChecked, readRecord } from "./src/server/checkin-record"
+import { scheduleStartupCheckin } from "./src/server/startup-checkin"
 import { createRateLimitStore } from "./src/server/rate-limit-store"
 import { makeRpcHandlers } from "./src/server/rpc-handlers"
 import { anySignal, timeoutSignal } from "./src/server/signal"
@@ -140,6 +143,14 @@ export default Plugin.define({
       },
     })
 
+    const checkinSource = createCheckinSource({
+      authForSite: (site) => store.ensureFresh(site),
+      onChecked: (site) => {
+        const auth = store.get(site)
+        if (auth) markChecked(auth.id, localDate(Date.now()))
+      },
+    })
+
     /**
      * Model import: for every site that has an account, fetch its cli-whitelist
      * catalog with that site's JWT and write a dedicated provider block. The
@@ -248,6 +259,22 @@ export default Plugin.define({
       readModelsDevCatalog,
       loadConfig,
       afterLogin: async (site) => importSite(site, await importDeps()),
+      checkin: checkinSource,
+      checkinRecord: () => ({
+        isChecked: (accountId, date) => isChecked(readRecord(), accountId, date),
+      }),
+    })
+
+    // One delayed check per startup: five minutes in, claim the active CN
+    // account's daily check-in if it has not been recorded for today.
+    const startupCheckin = scheduleStartupCheckin({
+      enabled: () => loadConfig().auto_checkin,
+      currentCnAccount: () => store.get("cn"),
+      checkin: checkinSource,
+      record: () => ({ isChecked: (id, date) => isChecked(readRecord(), id, date) }),
+      mark: markChecked,
+      now: Date.now,
+      log,
     })
     // Local reverse proxy: providers point here; the proxy injects the current
     // site's JWT on each request. The first plugin instance binds the port; a
@@ -273,6 +300,7 @@ export default Plugin.define({
     })
 
     return () => {
+      startupCheckin.cancel()
       void registration.dispose()
       // Only drop our reference; the owner closes the shared server after the
       // last holder is gone and its grace window has elapsed.
