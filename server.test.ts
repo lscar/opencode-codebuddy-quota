@@ -4,6 +4,7 @@ import { DEFAULT_CONFIG } from "./src/server/config"
 import type { TokenStore, TokenCache } from "./src/server/token-store"
 import type { QuotaSource, Reading } from "./src/server/quota-source"
 import type { RateLimitStore } from "./src/server/rate-limit-store"
+import type { CheckinSource } from "./src/server/checkin-source"
 import type { Site } from "./src/shared"
 
 const reading = (): Reading => ({
@@ -572,5 +573,98 @@ describe("settings RPC handlers", () => {
       usedProviders: string[]
     }
     expect(out.usedProviders).toEqual(["deepseek", "some-vendor"])
+  })
+})
+
+describe("check-in and account RPC handlers", () => {
+  const baseDeps = () => ({
+    store: fakeStore({ withAccount: "cn" }), source: fakeSource(), log: () => {}, refreshMinutes: 10,
+  })
+  const checkinSource = (over: Partial<CheckinSource> = {}): CheckinSource => ({
+    read: async () => ({
+      site: "cn" as const, active: true, checkedInToday: false, credit: null,
+      fetchedAt: "2026-12-07T00:00:00.000Z", stale: false, error: null,
+    }),
+    claim: async () => ({ ok: true as const, alreadyCheckedIn: false, credit: 150 }),
+    reset: () => {},
+    ...over,
+  })
+
+  const record = () => ({ isChecked: (_id: string, _date: string) => false })
+
+  it("read carries the check-in state out", async () => {
+    const handlers = makeRpcHandlers({ ...baseDeps(), checkin: checkinSource(), checkinRecord: record })
+    const out = await handlers.read({ site: "cn" }, { signal: new AbortController().signal })
+    expect(out.checkin).toMatchObject({ active: true, pending: true })
+  })
+
+  it("read survives a check-in source that throws", async () => {
+    const handlers = makeRpcHandlers({
+      ...baseDeps(),
+      checkin: checkinSource({ read: async () => { throw new Error("boom") } }),
+    })
+    const out = await handlers.read({ site: "cn" }, { signal: new AbortController().signal })
+    expect(out.remaining).toBe(100)
+    expect(out.checkin).toBeNull()
+  })
+
+  it("checkinClaim returns the credited amount", async () => {
+    const handlers = makeRpcHandlers({ ...baseDeps(), checkin: checkinSource() })
+    const out = await (handlers as unknown as {
+      checkinClaim(i: unknown): Promise<unknown>
+    }).checkinClaim({ site: "cn" })
+    expect(out).toEqual({ ok: true, alreadyCheckedIn: false, credit: 150, error: null })
+  })
+
+  it("checkinClaim maps an unavailable activity to a clean answer", async () => {
+    const handlers = makeRpcHandlers({
+      ...baseDeps(),
+      checkin: checkinSource({ claim: async () => ({ ok: false as const, unavailable: true }) }),
+    })
+    const out = await (handlers as unknown as {
+      checkinClaim(i: unknown): Promise<unknown>
+    }).checkinClaim({ site: "cn" })
+    expect(out).toEqual({ ok: false, alreadyCheckedIn: false, credit: 0, error: null })
+  })
+
+  it("switchAccount clears both caches on success", async () => {
+    let selected = ""
+    let cleared = 0
+    let reset = 0
+    const store = fakeStore({ withAccount: "cn" })
+    ;(store as unknown as { selectAccount: (s: Site, id: string) => boolean }).selectAccount =
+      (s, id) => { selected = `${s}:${id}`; return true }
+    const handlers = makeRpcHandlers({
+      store, source: fakeSource({ onClearFailure: () => { cleared += 1 } }), log: () => {},
+      checkin: checkinSource({ reset: () => { reset += 1 } }),
+    })
+    const out = await (handlers as unknown as {
+      switchAccount(i: unknown): Promise<{ ok: boolean }>
+    }).switchAccount({ site: "cn", id: "cn:u2" })
+    expect(out.ok).toBe(true)
+    expect(selected).toBe("cn:cn:u2")
+    expect(cleared).toBe(1)
+    expect(reset).toBe(1)
+  })
+
+  it("removeAccount refuses the active account with a readable error", async () => {
+    const handlers = makeRpcHandlers({ ...baseDeps() })
+    const out = await (handlers as unknown as {
+      removeAccount(i: unknown): Promise<{ ok: boolean; error: string | null }>
+    }).removeAccount({ site: "cn", id: "cn:u1" })
+    expect(out).toEqual({ ok: false, error: "active account cannot be removed" })
+  })
+
+  it("setConfig only changes auto_checkin and keeps the other fields from disk", async () => {
+    let got: { r?: number; o?: boolean; a?: boolean } = {}
+    const handlers = makeRpcHandlers({
+      ...baseDeps(),
+      loadConfig: () => ({ ...DEFAULT_CONFIG, refresh_minutes: 20, overwrite_config: true }),
+      setSettings: (r, o, a) => { got = { r, o, a }; return { ok: true } },
+    })
+    await (handlers as unknown as {
+      setConfig(i: unknown): Promise<unknown>
+    }).setConfig({ auto_checkin: false })
+    expect(got).toEqual({ r: 20, o: true, a: false })
   })
 })

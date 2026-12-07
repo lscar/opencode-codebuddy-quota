@@ -1,4 +1,4 @@
-import type { RateLimitInfo, Site } from "../shared"
+import type { CheckinState, RateLimitInfo, Site, SiteInfo } from "../shared"
 import type { CatalogModel } from "./catalog"
 import type { ModelMapping, QuotaConfig, WriteConfigResult } from "./config"
 import { createLoginGate, type LoginGate } from "./login-gate"
@@ -10,7 +10,9 @@ import { siteInfo } from "./site-state"
 import type { TokenStore } from "./token-store"
 import type { RateLimitStore } from "./rate-limit-store"
 import type { QuotaSource, Reading } from "./quota-source"
-import { toWireReading, type WireReading } from "./wire"
+import { localDate } from "./checkin-record"
+import type { CheckinSource } from "./checkin-source"
+import { toCheckinState, toWireReading, type WireReading } from "./wire"
 
 /** Snapshot readers tolerate a hand-edited config: only valid values pass through. */
 const validMinutes = (v: unknown, fallback: number): number =>
@@ -32,6 +34,11 @@ export interface RpcHandlers {
     usedProviders: string[]
     providers: Array<{ id: string; models: Array<{ id: string; name: string }> }>
   }>
+  checkinClaim(input: unknown): Promise<{ ok: boolean; alreadyCheckedIn: boolean; credit: number; error: string | null }>
+  listAccounts(): Promise<{ sites: SiteInfo[] }>
+  switchAccount(input: unknown): Promise<{ ok: boolean; error: string | null }>
+  renameAccount(input: unknown): Promise<{ ok: boolean; label: string; error: string | null }>
+  removeAccount(input: unknown): Promise<{ ok: boolean; error: string | null }>
 }
 
 export interface HandlerDeps {
@@ -65,6 +72,10 @@ export interface HandlerDeps {
   readModelsDevCatalog?: () => ModelsDevCatalog | null
   /** Current config (for the unmapped-model check); absent means every catalog model is treated as unmapped. */
   loadConfig?: () => QuotaConfig
+  /** Check-in status + claim source; absent makes `checkin` null and claims unavailable. */
+  checkin?: CheckinSource
+  /** Read the persisted "already checked in today" record for the active account. */
+  checkinRecord?: () => { isChecked(accountId: string, date: string): boolean }
 }
 
 /**
@@ -97,7 +108,27 @@ export function makeRpcHandlers(deps: HandlerDeps): RpcHandlers {
       const rateLimits: RateLimitInfo[] = (deps.rateLimitStore?.list(site) ?? []).map(
         ({ site: s, model, message, unlockAt }) => ({ site: s, model, message, unlockAt }),
       )
-      return toWireReading(reading, { site, sites: siteInfo(state, (s) => deps.store.refreshFailed(s), (s, id) => deps.store.aliasOf(s, id)).sites }, rateLimits)
+      // A check-in failure must never take down the quota read. The source's
+      // normal path does not throw, but toCheckinState or an injected fake may.
+      let checkin: CheckinState | null = null
+      if (deps.checkin) {
+        try {
+          const cr = await deps.checkin.read(site, context.signal)
+          const auth = deps.store.get(site)
+          const recorded = auth && deps.checkinRecord
+            ? deps.checkinRecord().isChecked(auth.id, localDate(Date.now()))
+            : false
+          checkin = toCheckinState(cr, recorded)
+        } catch (error) {
+          deps.log(`checkin state failed: ${String((error as Error)?.message ?? error)}`)
+        }
+      }
+      return toWireReading(
+        reading,
+        { site, sites: siteInfo(state, (s) => deps.store.refreshFailed(s), (s, id) => deps.store.aliasOf(s, id)).sites },
+        rateLimits,
+        checkin,
+      )
     },
     async config() {
       // Read from disk every call, and validate: a boot scalar or a hand-edited
@@ -264,6 +295,73 @@ export function makeRpcHandlers(deps: HandlerDeps): RpcHandlers {
           return { ok: false, error: message }
         }
       })
+    },
+    async checkinClaim(input) {
+      const { site } = (input ?? {}) as { site?: Site }
+      if (site !== "cn" && site !== "intl") {
+        return { ok: false, alreadyCheckedIn: false, credit: 0, error: "site is required" }
+      }
+      if (!deps.checkin) {
+        return { ok: false, alreadyCheckedIn: false, credit: 0, error: "check-in is unavailable" }
+      }
+      try {
+        const result = await deps.checkin.claim(site)
+        if (!result.ok) {
+          return { ok: false, alreadyCheckedIn: false, credit: 0, error: null }
+        }
+        return { ok: true, alreadyCheckedIn: result.alreadyCheckedIn, credit: result.credit, error: null }
+      } catch (error) {
+        const message = String((error as Error)?.message ?? error)
+        deps.log(`${site} checkin claim failed: ${message}`)
+        return { ok: false, alreadyCheckedIn: false, credit: 0, error: message }
+      }
+    },
+    async listAccounts() {
+      const state = deps.store.all()
+      return {
+        sites: siteInfo(state, (s) => deps.store.refreshFailed(s), (s, id) => deps.store.aliasOf(s, id)).sites,
+      }
+    },
+    async switchAccount(input) {
+      const { site, id } = (input ?? {}) as { site?: Site; id?: string }
+      if ((site !== "cn" && site !== "intl") || typeof id !== "string" || !id) {
+        return { ok: false, error: "site and id are required" }
+      }
+      if (!deps.store.selectAccount(site, id)) {
+        return { ok: false, error: "no such account" }
+      }
+      // Both caches are keyed by the old account: drop them so the next read
+      // fetches the newly active account instead of replaying stale numbers.
+      deps.source.clearFailure(site)
+      deps.checkin?.reset(site)
+      deps.log(`${site} switched to ${id}`)
+      return { ok: true, error: null }
+    },
+    async renameAccount(input) {
+      const { site, id, label } = (input ?? {}) as { site?: Site; id?: string; label?: string }
+      if ((site !== "cn" && site !== "intl") || typeof id !== "string" || !id || typeof label !== "string") {
+        return { ok: false, label: "", error: "site, id and label are required" }
+      }
+      if (!deps.store.renameAccount(site, id, label)) {
+        return { ok: false, label, error: "no such account" }
+      }
+      return { ok: true, label, error: null }
+    },
+    async removeAccount(input) {
+      const { site, id } = (input ?? {}) as { site?: Site; id?: string }
+      if ((site !== "cn" && site !== "intl") || typeof id !== "string" || !id) {
+        return { ok: false, error: "site and id are required" }
+      }
+      if (deps.store.all().activeId[site] === id) {
+        return { ok: false, error: "active account cannot be removed" }
+      }
+      if (!deps.store.removeAccount(site, id)) {
+        return { ok: false, error: "no such account" }
+      }
+      deps.source.clearFailure(site)
+      deps.checkin?.reset(site)
+      deps.log(`${site} removed ${id}`)
+      return { ok: true, error: null }
     },
   }
 }

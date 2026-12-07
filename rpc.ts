@@ -16,6 +16,21 @@ const nullableString = { type: ["string", "null"] } as const
 const nullableNumber = { type: ["number", "null"] } as const
 
 const siteEnum = { type: "string", enum: ["cn", "intl"] } as const
+const checkinSchema = {
+  type: "object",
+  properties: {
+    site: siteEnum,
+    active: { type: "boolean" },
+    checkedInToday: { type: "boolean" },
+    pending: { type: "boolean" },
+    credit: nullableNumber,
+    fetchedAt: nullableString,
+    stale: { type: "boolean" },
+    error: nullableString,
+  },
+  required: ["site", "active", "checkedInToday", "pending", "credit", "fetchedAt", "stale", "error"],
+  additionalProperties: false,
+} as const
 const siteInfoSchema = {
   type: "object",
   properties: {
@@ -68,6 +83,8 @@ export const CodebuddyQuota = Rpc.define({
           // Which site these numbers belong to, and both sites' availability.
           site: siteEnum,
           sites: { type: "array", items: siteInfoSchema },
+          // The active site's check-in state (null when unavailable).
+          checkin: { type: ["object", "null"], properties: checkinSchema.properties, required: checkinSchema.required, additionalProperties: false },
           // Active model-level rate limits for this site (empty when none).
           rateLimits: {
             type: "array",
@@ -109,8 +126,9 @@ export const CodebuddyQuota = Rpc.define({
         properties: {
           refreshMinutes: { type: "number" },
           overwrite_config: { type: "boolean" },
+          auto_checkin: { type: "boolean" },
         },
-        required: ["refreshMinutes", "overwrite_config"],
+        required: ["refreshMinutes", "overwrite_config", "auto_checkin"],
         additionalProperties: false,
       },
     },
@@ -123,6 +141,7 @@ export const CodebuddyQuota = Rpc.define({
         properties: {
           refreshMinutes: { type: "integer", minimum: 1, maximum: 30 },
           overwrite_config: { type: "boolean" },
+          auto_checkin: { type: "boolean" },
         },
         required: [],
         additionalProperties: false,
@@ -133,9 +152,10 @@ export const CodebuddyQuota = Rpc.define({
           ok: { type: "boolean" },
           refreshMinutes: { type: "number" },
           overwrite_config: { type: "boolean" },
+          auto_checkin: { type: "boolean" },
           error: nullableString,
         },
-        required: ["ok", "refreshMinutes", "overwrite_config", "error"],
+        required: ["ok", "refreshMinutes", "overwrite_config", "auto_checkin", "error"],
         additionalProperties: false,
       },
     },
@@ -243,6 +263,78 @@ export const CodebuddyQuota = Rpc.define({
           },
         },
         required: ["usedProviders", "providers"],
+        additionalProperties: false,
+      },
+    },
+    checkinClaim: {
+      input: {
+        type: "object",
+        properties: { site: siteEnum },
+        required: ["site"],
+        additionalProperties: false,
+      },
+      output: {
+        type: "object",
+        properties: {
+          ok: { type: "boolean" },
+          alreadyCheckedIn: { type: "boolean" },
+          credit: { type: "number" },
+          error: nullableString,
+        },
+        required: ["ok", "alreadyCheckedIn", "credit", "error"],
+        additionalProperties: false,
+      },
+    },
+    listAccounts: {
+      input: { type: "object", additionalProperties: false },
+      output: {
+        type: "object",
+        properties: { sites: { type: "array", items: siteInfoSchema } },
+        required: ["sites"],
+        additionalProperties: false,
+      },
+    },
+    switchAccount: {
+      input: {
+        type: "object",
+        properties: { site: siteEnum, id: { type: "string" } },
+        required: ["site", "id"],
+        additionalProperties: false,
+      },
+      output: {
+        type: "object",
+        properties: { ok: { type: "boolean" }, error: nullableString },
+        required: ["ok", "error"],
+        additionalProperties: false,
+      },
+    },
+    renameAccount: {
+      input: {
+        type: "object",
+        properties: { site: siteEnum, id: { type: "string" }, label: { type: "string" } },
+        required: ["site", "id", "label"],
+        additionalProperties: false,
+      },
+      output: {
+        type: "object",
+        properties: {
+          ok: { type: "boolean" }, label: { type: "string" }, error: nullableString,
+        },
+        required: ["ok", "label", "error"],
+        additionalProperties: false,
+      },
+    },
+    removeAccount: {
+      input: {
+        type: "object",
+        properties: { site: siteEnum, id: { type: "string" } },
+        required: ["site", "id"],
+        additionalProperties: false,
+      },
+      output: {
+        type: "object",
+        properties: { ok: { type: "boolean" }, error: nullableString },
+        required: ["ok", "error"],
         additionalProperties: false,
       },
     },
