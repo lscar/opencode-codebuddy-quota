@@ -127,6 +127,21 @@ export function registerSettings(ctx: Ctx, store: Store): void {
   const changeAutoCheckin = (value: boolean) => void guard(() => writeAutoCheckin(value), "无法保存签到开关")
 
   /**
+   * Add an account by running the browser login again. The server archives a
+   * different uid alongside the existing one and activates it, so the site
+   * ends up with two accounts. Re-logging the same account just replaces it.
+   */
+  const addAccount = async (site: "cn" | "intl") => {
+    const r = await rpc().login({ site }) as { ok?: boolean; error?: string | null }
+    if (!r.ok) {
+      setError(toChineseError(r.error, "无法添加账号"))
+      return
+    }
+    setError(null)
+    await loadAccounts().catch(() => {})
+  }
+
+  /**
    * Account management lives here, not in the dialog. A `select` picks the
    * account, a second `select` picks the action. `prompt` refuses empty input,
    * so clearing an alias is its own option that sends `label: ""`.
@@ -271,9 +286,17 @@ export function registerSettings(ctx: Ctx, store: Store): void {
           title={s.site === "cn" ? "国内站" : "国际站"}
           description={`${s.accounts.length} 个账号${s.activeId ? ` · 当前「${s.accounts.find((a) => a.id === s.activeId)?.label ?? s.activeId}」` : ""}`}
         >
-          <ctx.ui.Button variant="neutral" onClick={() => void guard(manageAccounts, "账号管理失败")}>
-            管理账号…
-          </ctx.ui.Button>
+          <div style={{ display: "flex", "align-items": "center", gap: "8px" }}>
+            <ctx.ui.Button
+              variant="neutral"
+              onClick={() => void guard(() => addAccount(s.site), "无法添加账号")}
+            >
+              添加账号
+            </ctx.ui.Button>
+            <ctx.ui.Button variant="neutral" onClick={() => void guard(manageAccounts, "账号管理失败")}>
+              管理账号…
+            </ctx.ui.Button>
+          </div>
         </Row>
       ))}
     </Section>

@@ -1,7 +1,7 @@
 import { describe, expect, it } from "bun:test"
 import { readFileSync } from "node:fs"
 import { join } from "node:path"
-import { activeRateLimits, accountChoices, checkinLabel, countdown, freshness, paceHint, pctInt, siteOfProvider, timeMarkerLeft } from "./dialog-helpers"
+import { activeRateLimits, accountRow, checkinLabel, countdown, freshness, paceHint, pctInt, siteOfProvider, timeMarkerLeft } from "./dialog-helpers"
 import type { CheckinState, RateLimitInfo } from "../shared"
 import { normalizeQuota } from "./quota"
 import { formatCredits, formatPct, paceColor } from "./pace"
@@ -118,11 +118,32 @@ describe("checkinLabel and accountChoices", () => {
     expect(checkinLabel(c({ error: "upstream HTTP 500" }))).toBeNull()
   })
 
-  it("only lists accounts when a site has more than one", () => {
+  it("offers an add entry so a second account can be added", () => {
     const one = { site: "cn" as const, available: true, activeId: "cn:u1", accounts: [{ id: "cn:u1", label: "u1" }] }
     const two = { ...one, accounts: [...one.accounts, { id: "cn:u2", label: "u2" }] }
-    expect(accountChoices(one)).toEqual([])
-    expect(accountChoices(two).map((a) => a.id)).toEqual(["cn:u1", "cn:u2"])
+    // A site with one account must still be able to gain another.
+    expect(accountRow(one).canAdd).toBe(true)
+    expect(accountRow(one).canSwitch).toBe(false)
+    expect(accountRow(two).canSwitch).toBe(true)
+    expect(accountRow(two).accounts.map((a) => a.id)).toEqual(["cn:u1", "cn:u2"])
+  })
+})
+
+describe("adding a second account", () => {
+  const tsx = readFileSync(join(import.meta.dir, "dialog.tsx"), "utf8")
+  const settings = readFileSync(join(import.meta.dir, "settings.tsx"), "utf8")
+
+  it("the dialog offers an add entry for the site's accounts", () => {
+    expect(tsx).toContain("添加账号")
+    expect(tsx).toContain("accountRow(")
+  })
+
+  it("the settings account section offers an add entry too", () => {
+    expect(settings).toContain("添加账号")
+  })
+
+  it("the add entry opens the login flow for that site", () => {
+    expect(tsx).toContain("login(site())")
   })
 })
 

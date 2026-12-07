@@ -4,7 +4,7 @@ import type { Ui } from "@opencode/plugin/gui"
 import type { RateLimitInfo, Site, SiteInfo } from "../shared"
 import { formatCredits, paceColor, paceLabel, type PaceLabel } from "./pace"
 import type { Quota } from "./quota"
-import { activeRateLimits, accountChoices, checkinLabel, countdown, freshness, paceHint, pctInt, timeMarkerLeft } from "./dialog-helpers"
+import { activeRateLimits, accountRow, checkinLabel, countdown, freshness, paceHint, pctInt, timeMarkerLeft } from "./dialog-helpers"
 
 export interface QuotaDialogProps {
   quota: Quota
@@ -187,14 +187,14 @@ export function QuotaDialog(props: QuotaDialogProps): JSX.Element {
       </div>
       {(() => {
         const info = sites().find((s) => s.site === site())
-        const choices = info ? accountChoices(info) : []
-        if (choices.length === 0) return null
+        if (!info) return null
+        const row = accountRow(info)
         return (
           <div style={{ display: "flex", gap: "4px", "margin-bottom": "10px", "flex-wrap": "wrap" }}>
-            {choices.map((a) => (
+            {row.accounts.map((a) => (
               <div
                 class="cq-tag"
-                data-active={a.id === info?.activeId ? "true" : "false"}
+                data-active={a.id === info.activeId ? "true" : "false"}
                 style={{
                   "font-size": "11px", padding: "4px 7px", "border-radius": "6px", cursor: "pointer",
                   border: "1px solid", "border-color": "color-mix(in oklab, currentColor 22%, transparent)",
@@ -204,6 +204,18 @@ export function QuotaDialog(props: QuotaDialogProps): JSX.Element {
                 {switching() === a.id ? "切换中…" : a.label}
               </div>
             ))}
+            {row.canAdd && (
+              <div
+                style={{
+                  "font-size": "11px", padding: "4px 7px", "border-radius": "6px", cursor: "pointer",
+                  border: "1px dashed color-mix(in oklab, currentColor 30%, transparent)",
+                  opacity: "0.85",
+                }}
+                onClick={() => void login(site())}
+              >
+                {logging() === site() ? "登录中…" : "+ 添加账号"}
+              </div>
+            )}
           </div>
         )
       })()}

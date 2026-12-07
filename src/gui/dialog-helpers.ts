@@ -77,9 +77,22 @@ export function checkinLabel(c: CheckinState | null): { text: string; canClaim: 
   return { text: "今日签到 · 未领取", canClaim: true }
 }
 
-/** Only show the account switcher when the site actually has more than one. */
-export function accountChoices(info: SiteInfo): AccountBrief[] {
-  return info.accounts.length > 1 ? info.accounts : []
+/**
+ * The site's accounts plus whether an "add" entry is offered. The add entry is
+ * how a second account gets in: the login button is only reachable while a
+ * site has no account at all, so without it a site with one account could
+ * never gain another.
+ */
+export function accountRow(info: SiteInfo): {
+  accounts: AccountBrief[]
+  canAdd: boolean
+  canSwitch: boolean
+} {
+  return {
+    accounts: info.accounts,
+    canAdd: true,
+    canSwitch: info.accounts.length > 1,
+  }
 }
 
 /** Countdown copy matching the mockup; null unlock time uses the fallback text. */
