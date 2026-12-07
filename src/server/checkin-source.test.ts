@@ -143,4 +143,32 @@ describe("createCheckinSource", () => {
     expect((await src.read("cn")).checkedInToday).toBe(true)
     expect(calls).toBe(2)
   })
+
+  it("passes the claim's own account id to onChecked, not a later one", async () => {
+    let currentId = "cn:u1"
+    const checked: string[] = []
+    const src = createCheckinSource({
+      authForSite: async () => ({ ...auth, id: currentId }),
+      fetchStatus: async () => status({ active: true, checkedInToday: false }),
+      claim: async () => {
+        currentId = "cn:u2" // account switches while the claim request is in flight
+        return { ok: true as const, alreadyCheckedIn: false, credit: 150 }
+      },
+      onChecked: (_site, accountId) => { checked.push(accountId) },
+    })
+    await src.claim("cn")
+    expect(checked).toEqual(["cn:u1"])
+  })
+
+  it("does not call upstream at all for a site with no activity", async () => {
+    let statusCalls = 0
+    const src = createCheckinSource({
+      authForSite: async () => auth,
+      fetchStatus: async () => { statusCalls += 1; return status() },
+    })
+    const r = await src.read("intl")
+    expect(r.active).toBe(false)
+    expect(r.error).toBeNull()
+    expect(statusCalls).toBe(0)
+  })
 })

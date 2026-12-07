@@ -335,6 +335,14 @@ export function makeRpcHandlers(deps: HandlerDeps): RpcHandlers {
       deps.source.clearFailure(site)
       deps.checkin?.reset(site)
       deps.log(`${site} switched to ${id}`)
+      // The switched account can have a different entitlement/model list.
+      // Fire-and-forget, mirroring the post-login re-import; never fail the
+      // switch response if the catalog refresh has a problem.
+      if (deps.afterLogin) {
+        void deps.afterLogin(site).catch((error) => {
+          deps.log(`${site} post-switch model re-import failed: ${String((error as Error)?.message ?? error)}`)
+        })
+      }
       return { ok: true, error: null }
     },
     async renameAccount(input) {

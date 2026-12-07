@@ -29,7 +29,7 @@ export interface CheckinSourceDeps {
   claim?: typeof claimCheckin
   now?: () => number
   ttlMs?: number
-  onChecked?: (site: Site) => void
+  onChecked?: (site: Site, accountId: string) => void
 }
 
 interface SiteState {
@@ -90,6 +90,15 @@ export function createCheckinSource(deps: CheckinSourceDeps): CheckinSource {
   return {
     read(site, signal) {
       const state = states[site]
+      // The intl site has no check-in activity (verified against upstream: its
+      // status is always active:false and daily-checkin returns 10001). Never
+      // spend a request on it; the GUI already treats intl as no-activity.
+      if (site === "intl") {
+        return Promise.resolve({
+          site: "intl", active: false, checkedInToday: false, credit: null,
+          fetchedAt: null, stale: false, error: null,
+        })
+      }
       if (state.cached && now() - state.cached.at < ttl) {
         return Promise.resolve({ ...state.cached.reading })
       }
@@ -118,7 +127,9 @@ export function createCheckinSource(deps: CheckinSourceDeps): CheckinSource {
         }
         state.cached = { reading: updated, at: now() }
         state.failedAt = null
-        deps.onChecked?.(site)
+        // Use the account whose token produced the result, not whatever account
+        // is active now — the user may have switched during the claim.
+        deps.onChecked?.(site, auth.id)
       }
       return result
     },

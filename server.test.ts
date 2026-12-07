@@ -647,6 +647,23 @@ describe("check-in and account RPC handlers", () => {
     expect(reset).toBe(1)
   })
 
+  it("switchAccount re-imports the switched account's model catalog", async () => {
+    const imported: { site: string | null } = { site: null }
+    const store = fakeStore({ withAccount: "cn" })
+    ;(store as unknown as { selectAccount: (s: Site, id: string) => boolean }).selectAccount =
+      () => true
+    const handlers = makeRpcHandlers({
+      store, source: fakeSource(), log: () => {},
+      afterLogin: async (s) => { imported.site = s },
+    })
+    await (handlers as unknown as {
+      switchAccount(i: unknown): Promise<{ ok: boolean }>
+    }).switchAccount({ site: "cn", id: "cn:u2" })
+    // The import is fire-and-forget; let the microtask settle.
+    await Promise.resolve()
+    expect(imported.site).toBe("cn")
+  })
+
   it("removeAccount refuses the active account with a readable error", async () => {
     const handlers = makeRpcHandlers({ ...baseDeps() })
     const out = await (handlers as unknown as {

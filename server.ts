@@ -145,9 +145,8 @@ export default Plugin.define({
 
     const checkinSource = createCheckinSource({
       authForSite: (site) => store.ensureFresh(site),
-      onChecked: (site) => {
-        const auth = store.get(site)
-        if (auth) markChecked(auth.id, localDate(Date.now()))
+      onChecked: (_site, accountId) => {
+        markChecked(accountId, localDate(Date.now()))
       },
     })
 
