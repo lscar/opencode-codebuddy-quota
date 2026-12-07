@@ -53,6 +53,7 @@ const idle = (status: "error", error: string | null): Quota => ({
   ageSeconds: null,
   error,
   rateLimits: [],
+  checkin: null,
 })
 
 /**

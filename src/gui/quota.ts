@@ -1,4 +1,4 @@
-import type { RateLimitInfo, Site, SiteInfo } from "../shared"
+import type { CheckinState, RateLimitInfo, Site, SiteInfo } from "../shared"
 
 export type QuotaStatus = "ok" | "cached" | "stale" | "error"
 
@@ -21,6 +21,8 @@ export interface Quota {
   error: string | null
   /** Active model-level limits for the current site. */
   rateLimits: RateLimitInfo[]
+  /** Today's check-in state for the current site, on the current account. */
+  checkin: CheckinState | null
 }
 
 export interface NormalizeContext {
@@ -72,6 +74,7 @@ function empty(status: QuotaStatus, error: string | null, rateLimits: RateLimitI
     ageSeconds: null,
     error,
     rateLimits,
+    checkin: null,
   }
 }
 
@@ -109,6 +112,28 @@ function readRateLimits(value: unknown): RateLimitInfo[] {
   return out
 }
 
+/** Keep only well-formed check-in state from the wire. */
+function readCheckin(value: unknown): CheckinState | null {
+  if (!value || typeof value !== "object") return null
+  const c = value as Record<string, unknown>
+  if (c.site !== "cn" && c.site !== "intl") return null
+  if (typeof c.active !== "boolean" || typeof c.checkedInToday !== "boolean") return null
+  if (typeof c.pending !== "boolean" || typeof c.stale !== "boolean") return null
+  if (c.credit !== null && (typeof c.credit !== "number" || !Number.isFinite(c.credit))) return null
+  if (c.fetchedAt !== null && typeof c.fetchedAt !== "string") return null
+  if (c.error !== null && typeof c.error !== "string") return null
+  return {
+    site: c.site,
+    active: c.active,
+    checkedInToday: c.checkedInToday,
+    pending: c.pending,
+    credit: c.credit as number | null,
+    fetchedAt: c.fetchedAt as string | null,
+    stale: c.stale,
+    error: c.error as string | null,
+  }
+}
+
 export function normalizeQuota(payload: unknown, ctx: NormalizeContext): Quota {
   /**
    * `keepFallback` separates two different failures:
@@ -117,13 +142,18 @@ export function normalizeQuota(payload: unknown, ctx: NormalizeContext): Quota {
    * - the answer arrived but is unusable — the numbers are bad, not the line,
    *   so the last good reading still describes the quota.
    *
-   * `rateLimits` is an explicit argument (not a closure read) so the early
-   * return below cannot hit a temporal dead zone.
+   * `rateLimits` and `checkin` are explicit arguments (not closure reads) so the
+   * early return below cannot hit a temporal dead zone.
    */
-  const unusable = (error: string, keepFallback: boolean, rateLimits: RateLimitInfo[]): Quota =>
+  const unusable = (
+    error: string,
+    keepFallback: boolean,
+    rateLimits: RateLimitInfo[],
+    checkin: CheckinState | null,
+  ): Quota =>
     keepFallback && ctx.fallback
-      ? { ...ctx.fallback, status: "stale", error, rateLimits }
-      : empty("error", error, rateLimits)
+      ? { ...ctx.fallback, status: "stale", error, rateLimits, checkin }
+      : { ...empty("error", error, rateLimits), checkin }
 
   if (typeof payload !== "object" || payload === null) {
     return unusable(
@@ -132,20 +162,22 @@ export function normalizeQuota(payload: unknown, ctx: NormalizeContext): Quota {
         : "empty response",
       true,
       [],
+      null,
     )
   }
 
   const data = payload as Record<string, unknown>
   const rateLimits = readRateLimits(data.rateLimits)
+  const checkin = readCheckin(data.checkin)
   const error = typeof data.error === "string" ? data.error : null
 
-  if (data.ok !== true) return unusable(error ?? "quota service reported no reading", false, rateLimits)
+  if (data.ok !== true) return unusable(error ?? "quota service reported no reading", false, rateLimits, checkin)
 
   const total = num(data.total)
   const used = num(data.used)
   const remaining = num(data.remaining)
   if (total === null || total <= 0 || used === null || remaining === null) {
-    return unusable(error ?? "payload is missing a usable total/used/remaining", true, rateLimits)
+    return unusable(error ?? "payload is missing a usable total/used/remaining", true, rateLimits, checkin)
   }
 
   const cycleStart = typeof data.cycleStart === "string" ? data.cycleStart : null
@@ -200,6 +232,7 @@ export function normalizeQuota(payload: unknown, ctx: NormalizeContext): Quota {
     ageSeconds: ageSeconds === null ? null : Math.round(ageSeconds),
     error: error ?? null,
     rateLimits,
+    checkin,
   }
 }
 

@@ -1,3 +1,4 @@
+import type { CheckinState } from "../shared"
 import { describe, expect, it } from "bun:test"
 import { normalizeQuota, remainingPercent } from "./quota"
 
@@ -14,6 +15,32 @@ const base = {
 }
 
 const q = (over: Record<string, unknown> = {}) => normalizeQuota({ ...base, ...over }, { now: 0 })
+
+const checkin: CheckinState = {
+  site: "cn", active: true, checkedInToday: false, pending: true,
+  credit: null, fetchedAt: "2026-12-07T00:00:00.000Z", stale: false, error: null,
+}
+
+describe("checkin parsing", () => {
+  it("passes a well-formed checkin through", () => {
+    expect(q({ checkin }).checkin).toEqual(checkin)
+  })
+
+  it("drops a malformed checkin to null", () => {
+    expect(q({ checkin: { active: "yes", site: "cn" } }).checkin).toBeNull()
+    expect(q({ checkin: { ...checkin, site: "mars" } }).checkin).toBeNull()
+  })
+
+  it("keeps checkin even when the quota payload is unavailable", () => {
+    const v = normalizeQuota({ ok: false, error: "no quota", checkin }, { now: 0 })
+    expect(v.status).toBe("error")
+    expect(v.checkin).toEqual(checkin)
+  })
+
+  it("defaults checkin to null when absent", () => {
+    expect(q().checkin).toBeNull()
+  })
+})
 
 describe("normalizeQuota", () => {
   it("maps a live payload to ok", () => {
