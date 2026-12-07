@@ -206,3 +206,45 @@ describe("createQuotaStore", () => {
     expect(reads).toBe(0)
   })
 })
+
+describe("quota store account + checkin actions", () => {
+  const okWithClaim = {
+    ...okBody,
+    checkin: { site: "cn", active: true, checkedInToday: true, pending: false, credit: 150, fetchedAt: null, stale: false, error: null },
+  }
+  const actionClient = (claim: (input: { site: "cn" | "intl" }) => Promise<unknown>) => {
+    let reads = 0
+    const c = {
+      read: async () => { reads += 1; return okWithClaim },
+      checkinClaim: claim,
+      switchAccount: async () => ({ ok: true, error: null }),
+    }
+    return { c, reads: () => reads }
+  }
+
+  it("claimCheckin forces a refresh on success", async () => {
+    const { c, reads } = actionClient(async () => ({ ok: true, alreadyCheckedIn: false, credit: 150, error: null }))
+    const store = createQuotaStore(() => c)
+    const result = await store.claimCheckin("cn")
+    expect(result.ok).toBe(true)
+    expect(reads()).toBeGreaterThan(0)
+  })
+
+  it("claimCheckin does not refresh when the RPC fails", async () => {
+    const { c, reads } = actionClient(async () => { throw new Error("boom") })
+    const store = createQuotaStore(() => c)
+    const result = await store.claimCheckin("cn")
+    expect(result.ok).toBe(false)
+    expect(reads()).toBe(0)
+  })
+
+  it("switchAccount forwards to the RPC", async () => {
+    let switched = ""
+    const { c } = actionClient(async () => ({ ok: true, error: null }))
+    ;(c as unknown as { switchAccount: (i: { site: string; id: string }) => Promise<unknown> }).switchAccount =
+      async (i) => { switched = i.id; return { ok: true, error: null } }
+    const store = createQuotaStore(() => c)
+    expect((await store.switchAccount("cn", "cn:u2")).ok).toBe(true)
+    expect(switched).toBe("cn:u2")
+  })
+})

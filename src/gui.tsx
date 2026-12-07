@@ -57,6 +57,8 @@ export default Plugin.define({
               currentSite={siteOfProvider(model()?.providerID)}
               onRefresh={(site) => store.refresh({ force: true, site })}
               onLogin={(site) => store.login(site)}
+              onClaimCheckin={async (s) => { await store.claimCheckin(s) }}
+              onSwitchAccount={async (s, id) => { await store.switchAccount(s, id) }}
               close={dialog.close}
             />
           )

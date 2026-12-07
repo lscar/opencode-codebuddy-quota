@@ -4,12 +4,14 @@ import type { Ui } from "@opencode/plugin/gui"
 import type { RateLimitInfo, Site, SiteInfo } from "../shared"
 import { formatCredits, paceColor, paceLabel, type PaceLabel } from "./pace"
 import type { Quota } from "./quota"
-import { activeRateLimits, countdown, freshness, paceHint, pctInt, timeMarkerLeft } from "./dialog-helpers"
+import { activeRateLimits, accountChoices, checkinLabel, countdown, freshness, paceHint, pctInt, timeMarkerLeft } from "./dialog-helpers"
 
 export interface QuotaDialogProps {
   quota: Quota
   onRefresh: (site?: Site) => Promise<void>
   onLogin: (site: Site) => Promise<boolean>
+  onClaimCheckin: (site: Site) => Promise<void>
+  onSwitchAccount: (site: Site, id: string) => Promise<void>
   close: () => void
   /** The model selected in the composer, used to pin the current model's limit card. */
   currentModel?: string
@@ -62,6 +64,8 @@ export function QuotaDialog(props: QuotaDialogProps): JSX.Element {
   const fresh = () => freshness(q())
   const [busy, setBusy] = createSignal(false)
   const [logging, setLogging] = createSignal<Site | null>(null)
+  const [claiming, setClaiming] = createSignal(false)
+  const [switching, setSwitching] = createSignal<string | null>(null)
   // Ticks once a second so countdowns advance and expired cards disappear on time.
   const [nowMs, setNowMs] = createSignal(Date.now())
   const timer = setInterval(() => setNowMs(Date.now()), 1000)
@@ -90,6 +94,26 @@ export function QuotaDialog(props: QuotaDialogProps): JSX.Element {
 
   const select = (s: Site) => {
     if (s !== site()) void refresh(s)
+  }
+
+  const claim = async () => {
+    if (claiming()) return
+    setClaiming(true)
+    try {
+      await props.onClaimCheckin(site())
+    } finally {
+      setClaiming(false)
+    }
+  }
+
+  const switchTo = async (id: string) => {
+    if (switching()) return
+    setSwitching(id)
+    try {
+      await props.onSwitchAccount(site(), id)
+    } finally {
+      setSwitching(null)
+    }
   }
 
   const Dialog = props.ui.Dialog
@@ -161,6 +185,28 @@ export function QuotaDialog(props: QuotaDialogProps): JSX.Element {
       <div style={{ display: "flex", gap: "4px", "margin-bottom": "10px" }}>
         {sites().map(tag)}
       </div>
+      {(() => {
+        const info = sites().find((s) => s.site === site())
+        const choices = info ? accountChoices(info) : []
+        if (choices.length === 0) return null
+        return (
+          <div style={{ display: "flex", gap: "4px", "margin-bottom": "10px", "flex-wrap": "wrap" }}>
+            {choices.map((a) => (
+              <div
+                class="cq-tag"
+                data-active={a.id === info?.activeId ? "true" : "false"}
+                style={{
+                  "font-size": "11px", padding: "4px 7px", "border-radius": "6px", cursor: "pointer",
+                  border: "1px solid", "border-color": "color-mix(in oklab, currentColor 22%, transparent)",
+                }}
+                onClick={() => void switchTo(a.id)}
+              >
+                {switching() === a.id ? "切换中…" : a.label}
+              </div>
+            ))}
+          </div>
+        )
+      })()}
       {(() => {
         const { current, others } = active()
         if (!current && others.length === 0) return null
@@ -265,6 +311,21 @@ export function QuotaDialog(props: QuotaDialogProps): JSX.Element {
               </div>
             </div>
           </div>
+
+          {(() => {
+            const label = checkinLabel(q().checkin)
+            if (!label) return null
+            return (
+              <div style={{ ...row, "margin-top": "10px" }}>
+                <span style={key}>{label.text}</span>
+                {label.canClaim && (
+                  <Button variant="neutral" busy={claiming()} onClick={() => void claim()}>
+                    领取
+                  </Button>
+                )}
+              </div>
+            )
+          })()}
 
           <div style={{ "margin-top": "13px", "border-top": "1px solid rgba(255,255,255,.1)", "padding-top": "6px" }}>
             <div class="cq-row" style={row}><span style={key}>已使用</span><span style={val}>{formatCredits(q().used)} 积分</span></div>

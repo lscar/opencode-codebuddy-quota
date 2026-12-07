@@ -1,4 +1,4 @@
-import type { RateLimitInfo, Site } from "../shared"
+import type { AccountBrief, CheckinState, RateLimitInfo, Site, SiteInfo } from "../shared"
 import { signedPp } from "./pace"
 import type { Quota } from "./quota"
 
@@ -60,6 +60,26 @@ export function activeRateLimits(
   const current = active.find(isCurrent)
   const others = active.filter((r) => !isCurrent(r))
   return { current, others }
+}
+
+/**
+ * The one-line check-in status under the quota numbers. Returns null when there
+ * is nothing actionable: no activity (intl), a failed status read, or no state.
+ */
+export function checkinLabel(c: CheckinState | null): { text: string; canClaim: boolean } | null {
+  if (!c || !c.active || c.error !== null) return null
+  if (c.checkedInToday) {
+    const text = c.credit !== null && c.credit > 0
+      ? `今日签到 · 已领取 +${c.credit} 积分`
+      : "今日签到 · 已签到"
+    return { text, canClaim: false }
+  }
+  return { text: "今日签到 · 未领取", canClaim: true }
+}
+
+/** Only show the account switcher when the site actually has more than one. */
+export function accountChoices(info: SiteInfo): AccountBrief[] {
+  return info.accounts.length > 1 ? info.accounts : []
 }
 
 /** Countdown copy matching the mockup; null unlock time uses the fallback text. */

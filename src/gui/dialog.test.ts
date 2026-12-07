@@ -1,8 +1,8 @@
 import { describe, expect, it } from "bun:test"
 import { readFileSync } from "node:fs"
 import { join } from "node:path"
-import { activeRateLimits, countdown, freshness, paceHint, pctInt, siteOfProvider, timeMarkerLeft } from "./dialog-helpers"
-import type { RateLimitInfo } from "../shared"
+import { activeRateLimits, accountChoices, checkinLabel, countdown, freshness, paceHint, pctInt, siteOfProvider, timeMarkerLeft } from "./dialog-helpers"
+import type { CheckinState, RateLimitInfo } from "../shared"
 import { normalizeQuota } from "./quota"
 import { formatCredits, formatPct, paceColor } from "./pace"
 
@@ -87,6 +87,42 @@ describe("dialog display helpers", () => {
     expect(freshness(q()).text).toBe("实时")
     expect(freshness(q({ cached: true, ageSeconds: 12 })).text).toBe("缓存（12 秒前）")
     expect(freshness(q({ stale: true, error: "x" })).color).toBe("#ff7a7a")
+  })
+})
+
+describe("checkinLabel and accountChoices", () => {
+  const c = (over: Partial<CheckinState> = {}): CheckinState => ({
+    site: "cn", active: true, checkedInToday: false, pending: true,
+    credit: null, fetchedAt: null, stale: false, error: null, ...over,
+  })
+
+  it("offers a claim for an unchecked active day", () => {
+    expect(checkinLabel(c())).toEqual({ text: "今日签到 · 未领取", canClaim: true })
+  })
+
+  it("shows the credited amount when already claimed", () => {
+    expect(checkinLabel(c({ checkedInToday: true, credit: 150 }))).toEqual({
+      text: "今日签到 · 已领取 +150 积分", canClaim: false,
+    })
+  })
+
+  it("shows a plain done label when credit is unknown", () => {
+    expect(checkinLabel(c({ checkedInToday: true, credit: null }))?.text).toBe("今日签到 · 已签到")
+  })
+
+  it("is null when the site has no activity (intl)", () => {
+    expect(checkinLabel(c({ active: false }))).toBeNull()
+  })
+
+  it("is null when the status read failed", () => {
+    expect(checkinLabel(c({ error: "upstream HTTP 500" }))).toBeNull()
+  })
+
+  it("only lists accounts when a site has more than one", () => {
+    const one = { site: "cn" as const, available: true, activeId: "cn:u1", accounts: [{ id: "cn:u1", label: "u1" }] }
+    const two = { ...one, accounts: [...one.accounts, { id: "cn:u2", label: "u2" }] }
+    expect(accountChoices(one)).toEqual([])
+    expect(accountChoices(two).map((a) => a.id)).toEqual(["cn:u1", "cn:u2"])
   })
 })
 

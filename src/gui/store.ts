@@ -5,6 +5,8 @@ import { normalizeQuota, type Quota } from "./quota"
 export interface QuotaClient {
   read(input: { site?: Site }): Promise<unknown>
   login?(input: { site: Site }): Promise<unknown>
+  checkinClaim?(input: { site: Site }): Promise<unknown>
+  switchAccount?(input: { site: Site; id: string }): Promise<unknown>
 }
 
 /** Injectable clock/timers so the backoff state machine can be tested deterministically. */
@@ -20,6 +22,8 @@ export interface QuotaStore {
   subscribe(listener: (q: Quota) => void): () => void
   refresh(options?: { force?: boolean; maxAgeMs?: number; site?: Site }): Promise<void>
   login(site: Site): Promise<boolean>
+  claimCheckin(site: Site): Promise<{ ok: boolean; credit: number; error: string | null }>
+  switchAccount(site: Site, id: string): Promise<{ ok: boolean; error: string | null }>
   start(): () => void
   setRefreshMs(ms: number): void
 }
@@ -244,6 +248,36 @@ export function createQuotaStore(
         return ok
       } catch {
         return false
+      }
+    },
+    async claimCheckin(site) {
+      const fn = client().checkinClaim
+      if (!fn) return { ok: false, credit: 0, error: "签到不可用" }
+      try {
+        const result = (await fn({ site })) as {
+          ok?: boolean; credit?: number; error?: string | null
+        } | null
+        const ok = result?.ok === true
+        if (ok) await refresh({ force: true, site })
+        return {
+          ok,
+          credit: typeof result?.credit === "number" ? result.credit : 0,
+          error: result?.error ?? null,
+        }
+      } catch (error) {
+        return { ok: false, credit: 0, error: String((error as Error)?.message ?? error) }
+      }
+    },
+    async switchAccount(site, id) {
+      const fn = client().switchAccount
+      if (!fn) return { ok: false, error: "切换账号不可用" }
+      try {
+        const result = (await fn({ site, id })) as { ok?: boolean; error?: string | null } | null
+        const ok = result?.ok === true
+        if (ok) await refresh({ force: true, site })
+        return { ok, error: result?.error ?? null }
+      } catch (error) {
+        return { ok: false, error: String((error as Error)?.message ?? error) }
       }
     },
     start,
