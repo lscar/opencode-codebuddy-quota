@@ -1,5 +1,6 @@
 import { describe, expect, it } from "bun:test"
-import { toWireReading } from "./wire"
+import { toCheckinState, toWireReading } from "./wire"
+import type { CheckinReading } from "./checkin-source"
 
 describe("toWireReading", () => {
   const numbers = {
@@ -73,5 +74,56 @@ describe("toWireReading", () => {
     expect(wire.remaining).toBeNull()
     expect(wire.fetchedAt).toBeNull()
     expect(wire.error).toBe("OPENCODE_CODEBUDDY_API_KEY is not set")
+  })
+})
+
+describe("toCheckinState", () => {
+  const reading = (over: Partial<CheckinReading> = {}): CheckinReading => ({
+    site: "cn", active: true, checkedInToday: false, credit: null,
+    fetchedAt: "2026-12-07T00:00:00.000Z", stale: false, error: null, ...over,
+  })
+
+  it("flags pending only when the activity is open and today is unchecked", () => {
+    expect(toCheckinState(reading(), false).pending).toBe(true)
+  })
+
+  it("is not pending when intl has no activity", () => {
+    expect(toCheckinState(reading({ site: "intl", active: false }), false).pending).toBe(false)
+  })
+
+  it("is not pending when today's claim is already recorded", () => {
+    expect(toCheckinState(reading(), true).pending).toBe(false)
+  })
+
+  it("is not pending when the status read failed", () => {
+    expect(toCheckinState(reading({ error: "upstream HTTP 500" }), false).pending).toBe(false)
+  })
+
+  it("projects the remaining fields verbatim", () => {
+    expect(toCheckinState(reading({ checkedInToday: true, credit: 150 }), false)).toEqual({
+      site: "cn", active: true, checkedInToday: true, pending: false, credit: 150,
+      fetchedAt: "2026-12-07T00:00:00.000Z", stale: false, error: null,
+    })
+  })
+})
+
+describe("toWireReading with check-in", () => {
+  const numbers = {
+    remaining: 6000, used: 1000, total: 7000,
+    cycleStart: null, cycleEnd: null, resetAt: null,
+    fetchedAt: "2026-12-07T00:00:00.000Z", stale: false, error: null, cached: false, ageSeconds: 0,
+  }
+  const info = { site: "cn" as const, sites: [] }
+
+  it("defaults checkin to null", () => {
+    expect(toWireReading({ ...numbers }, info).checkin).toBeNull()
+  })
+
+  it("passes a supplied checkin through", () => {
+    const checkin = toCheckinState({
+      site: "cn", active: true, checkedInToday: false, credit: null,
+      fetchedAt: "2026-12-07T00:00:00.000Z", stale: false, error: null,
+    }, false)
+    expect(toWireReading({ ...numbers }, info, [], checkin).checkin).toEqual(checkin)
   })
 })

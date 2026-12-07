@@ -30,3 +30,15 @@ export interface RateLimitInfo {
   /** Epoch ms when the limit lifts, or null when unknown (cleared on success). */
   unlockAt: number | null
 }
+
+/** The current site's check-in state. `pending` drives the capsule's exclamation flag. */
+export interface CheckinState {
+  site: Site
+  active: boolean
+  checkedInToday: boolean
+  pending: boolean
+  credit: number | null
+  fetchedAt: string | null
+  stale: boolean
+  error: string | null
+}

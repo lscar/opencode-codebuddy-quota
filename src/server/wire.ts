@@ -1,5 +1,6 @@
-import type { RateLimitInfo, SiteInfo } from "../shared"
+import type { CheckinState, RateLimitInfo, SiteInfo } from "../shared"
 import type { Reading } from "./quota-source"
+import type { CheckinReading } from "./checkin-source"
 
 /** The object the RPC returns; the fields mirror `rpc.ts`'s output schema. */
 export interface WireReading {
@@ -21,6 +22,25 @@ export interface WireReading {
   sites: SiteInfo[]
   /** Active model-level limits for the requested site; empty when none. */
   rateLimits: RateLimitInfo[]
+  checkin: CheckinState | null
+}
+
+/**
+ * `pending` is the capsule's exclamation flag. It must stay false when there is
+ * no activity (intl) or the status read failed — flagging a day the user cannot
+ * act on would be a false alarm.
+ */
+export function toCheckinState(reading: CheckinReading, recordedToday: boolean): CheckinState {
+  return {
+    site: reading.site,
+    active: reading.active,
+    checkedInToday: reading.checkedInToday || recordedToday,
+    pending: reading.active && !reading.checkedInToday && !recordedToday && reading.error === null,
+    credit: reading.credit,
+    fetchedAt: reading.fetchedAt,
+    stale: reading.stale,
+    error: reading.error,
+  }
 }
 
 /**
@@ -34,6 +54,7 @@ export function toWireReading(
   reading: Reading,
   info: { site: "cn" | "intl"; sites: SiteInfo[] },
   rateLimits: RateLimitInfo[] = [],
+  checkin: CheckinState | null = null,
 ): WireReading {
   const numbers = {
     remaining: reading.remaining,
@@ -62,10 +83,11 @@ export function toWireReading(
       site: info.site,
       sites: info.sites,
       rateLimits,
+      checkin,
     }
   }
   return {
     ok: true, stale: reading.stale, cached: reading.cached, ageSeconds: reading.ageSeconds,
-    ...numbers, site: info.site, sites: info.sites, rateLimits,
+    ...numbers, site: info.site, sites: info.sites, rateLimits, checkin,
   }
 }
