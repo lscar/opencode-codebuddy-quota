@@ -3,6 +3,7 @@ import { createSignal } from "solid-js"
 import { SettingsPage } from "@opencode/plugin/gui"
 import type { SetupContext } from "@opencode/plugin/gui"
 import { CodebuddyQuota } from "../../rpc"
+import type { SiteInfo } from "../shared"
 import { allowedProviders, applyWriteResult, intervalOptions, makeConfigQueue, parseInterval, toChineseError, toSearchOptions, type SearchOption } from "./settings-logic"
 
 type Ctx = SetupContext<unknown>
@@ -19,6 +20,8 @@ export function registerSettings(ctx: Ctx, store: Store): void {
 
   const [minutes, setMinutes] = createSignal(10)
   const [overwrite, setOverwrite] = createSignal(false)
+  const [autoCheckin, setAutoCheckin] = createSignal(true)
+  const [sites, setSites] = createSignal<SiteInfo[]>([])
   const [models, setModels] = createSignal<ModelItem[]>([])
   const [options, setOptions] = createSignal<SearchOption[]>([])
   const [expanded, setExpanded] = createSignal<string | null>(null)
@@ -44,11 +47,18 @@ export function registerSettings(ctx: Ctx, store: Store): void {
   // Fire-and-forget: setup must stay synchronous, so the initial reads resolve
   // into signals later rather than blocking the page's registration.
   void rpc().config({}).then((r) => {
-    const v = r as { refreshMinutes?: number; overwrite_config?: boolean }
+    const v = r as { refreshMinutes?: number; overwrite_config?: boolean; auto_checkin?: boolean }
     if (typeof v.refreshMinutes === "number" && Number.isInteger(v.refreshMinutes)
         && v.refreshMinutes >= 1 && v.refreshMinutes <= 30) setMinutes(v.refreshMinutes)
     if (typeof v.overwrite_config === "boolean") setOverwrite(v.overwrite_config)
+    if (typeof v.auto_checkin === "boolean") setAutoCheckin(v.auto_checkin)
   }).catch(() => { /* keep the defaults */ })
+
+  const loadAccounts = async () => {
+    const r = await rpc().listAccounts({}) as { sites?: SiteInfo[] }
+    setSites(r.sites ?? [])
+  }
+  void loadAccounts().catch(() => { /* no accounts to show */ })
 
   const loadProviders = async () => {
     const r = await rpc().listModelsDev({}) as {
@@ -106,6 +116,69 @@ export function registerSettings(ctx: Ctx, store: Store): void {
     setError(r.ok ? null : toChineseError(r.error, "无法保存覆盖配置开关"))
   }
   const changeOverwrite = (value: boolean) => void guard(() => writeOverwrite(value), "无法保存覆盖配置开关")
+
+  const writeAutoCheckin = async (value: boolean) => {
+    const r = await queueConfig(() => rpc().setConfig({ auto_checkin: value })) as {
+      ok?: boolean; auto_checkin?: boolean; error?: string | null
+    }
+    setAutoCheckin(typeof r.auto_checkin === "boolean" ? r.auto_checkin : autoCheckin())
+    setError(r.ok ? null : toChineseError(r.error, "无法保存签到开关"))
+  }
+  const changeAutoCheckin = (value: boolean) => void guard(() => writeAutoCheckin(value), "无法保存签到开关")
+
+  /**
+   * Account management lives here, not in the dialog. A `select` picks the
+   * account, a second `select` picks the action. `prompt` refuses empty input,
+   * so clearing an alias is its own option that sends `label: ""`.
+   */
+  const manageAccounts = async () => {
+    const list = sites().flatMap((s) => s.accounts.map((a) => ({ ...a, site: s.site })))
+    if (list.length === 0) return
+    const picked = await ctx.dialogs.select({
+      title: "管理账号",
+      options: list.map((a) => ({
+        title: a.label,
+        description: `${a.site === "cn" ? "国内站" : "国际站"} · ${a.id}`,
+        value: a,
+      })),
+    })
+    if (!picked) return
+    const isActive = sites().find((s) => s.site === picked.site)?.activeId === picked.id
+    const options = [
+      { title: "重命名", value: "rename" },
+      { title: "清除别名", value: "clear" },
+      ...(isActive ? [] : [{ title: "删除账号", value: "remove" }]),
+    ]
+    const action = await ctx.dialogs.select({ title: `${picked.label} · 操作`, options })
+    if (!action) return
+    if (action === "remove") {
+      const ok = await ctx.dialogs.confirm({
+        title: "删除账号", description: `确定删除「${picked.label}」？此操作不可撤销。`,
+        confirm: "删除", danger: true,
+      })
+      if (!ok) return
+      const r = await rpc().removeAccount({ site: picked.site, id: picked.id }) as {
+        ok?: boolean; error?: string | null
+      }
+      if (!r.ok) setError(toChineseError(r.error, "无法删除账号"))
+    } else if (action === "clear") {
+      const r = await rpc().renameAccount({ site: picked.site, id: picked.id, label: "" }) as {
+        ok?: boolean; error?: string | null
+      }
+      if (!r.ok) setError(toChineseError(r.error, "无法清除别名"))
+    } else {
+      const label = await ctx.dialogs.prompt({
+        title: "账号别名", description: "留空保存无效；要清除别名请用「清除别名」选项。",
+        value: picked.label === picked.id ? "" : picked.label,
+      })
+      if (label === undefined) return
+      const r = await rpc().renameAccount({ site: picked.site, id: picked.id, label }) as {
+        ok?: boolean; error?: string | null
+      }
+      if (!r.ok) setError(toChineseError(r.error, "无法保存别名"))
+    }
+    await loadAccounts().catch(() => {})
+  }
 
   const writeExcluded = async (m: ModelItem, excluded: boolean) => {
     if (writing.has(m.id)) return
@@ -167,9 +240,9 @@ export function registerSettings(ctx: Ctx, store: Store): void {
   const Section = ctx.ui.SettingsSection
   const Switch = ctx.ui.Switch
 
-  const intervalSection = (): JSX.Element => (
-    <Section title="刷新">
-      <Row title="自动刷新间隔" description="后台拉取额度的频率，1–30 分钟；改动立即生效">
+  const refreshSection = (): JSX.Element => (
+    <Section title="额度刷新">
+      <Row title="自动刷新间隔" description="后台拉取额度的频率，1–30 分钟，改动立即生效">
         <Select
           label="自动刷新间隔"
           options={intervalOptions()}
@@ -178,30 +251,37 @@ export function registerSettings(ctx: Ctx, store: Store): void {
         />
       </Row>
       <Row
-        title="升级时覆盖配置"
-        description="开启后，插件版本升级会把配置文件重置为默认值，抹掉此处保存的映射与过滤改动；请谨慎开启"
+        title="启动时自动签到"
+        description="启动 5 分钟后检查今日签到，已签则跳过；失败不重试。感叹号只是提醒，点弹窗里的「领取」可立即签"
       >
         <Switch
-          label="升级时覆盖配置"
+          label="启动时自动签到"
           hideLabel
-          checked={overwrite()}
-          onChange={(v) => void changeOverwrite(v)}
+          checked={autoCheckin()}
+          onChange={(v) => void changeAutoCheckin(v)}
         />
       </Row>
     </Section>
   )
 
+  const accountsSection = (): JSX.Element => (
+    <Section title="账号">
+      {sites().map((s) => (
+        <Row
+          title={s.site === "cn" ? "国内站" : "国际站"}
+          description={`${s.accounts.length} 个账号${s.activeId ? ` · 当前「${s.accounts.find((a) => a.id === s.activeId)?.label ?? s.activeId}」` : ""}`}
+        >
+          <ctx.ui.Button variant="neutral" onClick={() => void guard(manageAccounts, "账号管理失败")}>
+            管理账号…
+          </ctx.ui.Button>
+        </Row>
+      ))}
+    </Section>
+  )
+
   const mappingSection = (): JSX.Element => (
-    <Section
-      title="模型"
-      footer={
-        <ul style={{ margin: "0", padding: "0 0 0 18px", "line-height": "1.7" }}>
-          <li>列出上游下发且当前可用的全部模型，按名称升序排列</li>
-          <li>过滤开关写入 excluded_models，被过滤的模型不会加入本地 provider</li>
-          <li>所有模型均可编辑映射（修改后重启 OpenCode 生效）</li>
-        </ul>
-      }
-    >
+    <Section title="模型">
+      <Row title="关于模型" description="上游下发的可用模型都会列在这里；关掉某个模型，它就不会出现在模型选择器里。" />
       {models().length === 0 ? (
         <Row
           title="没有可用模型"
@@ -248,19 +328,37 @@ export function registerSettings(ctx: Ctx, store: Store): void {
     </Section>
   )
 
+  const advancedSection = (): JSX.Element => (
+    <Section title="高级">
+      <Row
+        title="升级时覆盖配置"
+        description="升级插件时用新版默认值重置配置文件，会丢掉你改过的映射和过滤；一般不需要开"
+      >
+        <Switch
+          label="升级时覆盖配置"
+          hideLabel
+          checked={overwrite()}
+          onChange={(v) => void changeOverwrite(v)}
+        />
+      </Row>
+    </Section>
+  )
+
   ctx.add(SettingsPage, {
     id: "codebuddy-quota",
     title: "CodeBuddy",
     icon: "settings-gear",
     render: () => (
-      <ctx.ui.SettingsLayout title="CodeBuddy" description="凭据与刷新、模型映射设置">
+      <ctx.ui.SettingsLayout title="CodeBuddy" description="额度刷新、签到、账号与模型映射">
         {error() && (
           <span role="alert" style={{ color: "#ff7a7a", "font-size": "12px", padding: "4px 0" }}>
             {error()}
           </span>
         )}
-        {intervalSection()}
+        {refreshSection()}
+        {accountsSection()}
         {mappingSection()}
+        {advancedSection()}
       </ctx.ui.SettingsLayout>
     ),
   })

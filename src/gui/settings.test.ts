@@ -109,6 +109,12 @@ describe("toChineseError", () => {
     expect(toChineseError("overwrite_config must be a boolean", "兜底")).toBe("覆盖配置开关须为布尔值")
   })
 
+  it("maps account errors and the new boolean field", () => {
+    expect(toChineseError("active account cannot be removed", "兜底")).toBe("当前账号不可删除，请先切换到其他账号")
+    expect(toChineseError("no such account", "兜底")).toBe("账号不存在")
+    expect(toChineseError("auto_checkin must be a boolean", "兜底")).toBe("签到开关须为布尔值")
+  })
+
   it("uses the Chinese fallback for unrecognised or empty errors", () => {
     expect(toChineseError("some new english error", "无法保存")).toBe("无法保存")
     expect(toChineseError(null, "无法保存")).toBe("无法保存")
@@ -189,6 +195,22 @@ describe("settings page wiring (smoke)", () => {
     expect(tsx).toContain("<Switch")
     expect(tsx).toContain("setModelExcluded({")
     expect(tsx).toContain("setModelMapping({")
-    expect(tsx).toMatch(/升级/)
+  })
+
+  it("groups the page into four sections in order", () => {
+    const at = (s: string) => tsx.indexOf(s)
+    expect(at('<Section title="额度刷新">')).toBeGreaterThan(-1)
+    expect(at('<Section title="额度刷新">')).toBeLessThan(at('<Section title="账号">'))
+    expect(at('<Section title="账号">')).toBeLessThan(at('<Section title="模型">'))
+    expect(at('<Section title="模型">')).toBeLessThan(at('<Section title="高级">'))
+    expect(at("升级时覆盖配置")).toBeGreaterThan(at('<Section title="高级">'))
+  })
+
+  it("wires the auto-checkin switch and account management", () => {
+    expect(tsx).toContain("auto_checkin")
+    expect(tsx).toContain("listAccounts({})")
+    expect(tsx).toContain("removeAccount({")
+    expect(tsx).toContain("renameAccount({")
+    expect(tsx).not.toContain("<li>过滤开关写入")
   })
 })
