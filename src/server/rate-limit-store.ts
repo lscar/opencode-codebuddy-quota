@@ -1,7 +1,7 @@
-import { join } from "node:path"
+import { dirname, join } from "node:path"
 import { readFileSync, writeFileSync } from "node:fs"
 import type { RateLimitInfo, Site } from "../shared"
-import { configDir } from "./config"
+import { configPath, removeLegacyFile, updateQuotaSection } from "./config"
 
 /** The full record kept on disk; the GUI only receives the 4-field RateLimitInfo. */
 export type StoredRateLimitInfo = RateLimitInfo & { retryAfter: string | null; at: number }
@@ -17,6 +17,26 @@ export interface RateLimitStoreDeps {
   readFile?: (path: string) => string
   writeFile?: (path: string, content: string) => void
   now?: () => number
+  /** Directory override for tests; when absent the real combined file is used. */
+  dir?: string
+}
+
+export const LEGACY_RATELIMIT_FILENAME = "codebuddy-quota-ratelimit.json"
+
+function legacyPath(dir?: string): string {
+  return join(dir ?? dirname(configPath()), LEGACY_RATELIMIT_FILENAME)
+}
+
+function filterEntries(value: unknown): StoredRateLimitInfo[] | null {
+  if (!Array.isArray(value)) return null
+  return value.filter(
+    (e): e is StoredRateLimitInfo =>
+      !!e &&
+      typeof e === "object" &&
+      (e as StoredRateLimitInfo).site !== undefined &&
+      typeof (e as StoredRateLimitInfo).model === "string" &&
+      typeof (e as StoredRateLimitInfo).message === "string",
+  )
 }
 
 const SECONDS = /(\d+)\s*(秒|s|sec|seconds)/i
@@ -73,23 +93,34 @@ export function parseUnlockAt(retryAfter: string | null, message: string, now: n
 }
 
 export function createRateLimitStore(deps: RateLimitStoreDeps = {}): RateLimitStore {
-  const path = deps.path ?? join(configDir(), "codebuddy-quota-ratelimit.json")
+  const injected = deps.readFile !== undefined || deps.writeFile !== undefined || deps.path !== undefined
+  const path = deps.path ?? (deps.dir ? join(deps.dir, "codebuddy-quota.json") : configPath())
   const read = deps.readFile ?? ((p: string) => readFileSync(p, "utf8"))
   const write = deps.writeFile ?? ((p: string, s: string) => writeFileSync(p, s, "utf8"))
   const now = deps.now ?? Date.now
 
+  const legacyEntries = (): StoredRateLimitInfo[] => {
+    try {
+      const parsed = JSON.parse(readFileSync(legacyPath(deps.dir), "utf8")) as { entries?: unknown }
+      return filterEntries(parsed.entries) ?? []
+    } catch {
+      return []
+    }
+  }
+
   const load = (): StoredRateLimitInfo[] => {
     try {
-      const parsed = JSON.parse(read(path)) as { entries?: unknown }
-      if (!Array.isArray(parsed.entries)) return []
-      return parsed.entries.filter(
-        (e): e is StoredRateLimitInfo =>
-          !!e &&
-          typeof e === "object" &&
-          (e as StoredRateLimitInfo).site !== undefined &&
-          typeof (e as StoredRateLimitInfo).model === "string" &&
-          typeof (e as StoredRateLimitInfo).message === "string",
-      )
+      const parsed = JSON.parse(read(path)) as Record<string, unknown>
+      // Injected flat `{ entries: [...] }` fixtures keep working; the combined
+      // file stores the same shape under `ratelimit.entries`.
+      if (injected && Array.isArray(parsed.entries)) return filterEntries(parsed.entries) ?? []
+      if ("ratelimit" in parsed) {
+        // A malformed ratelimit section is empty, never a cue to revive a stale legacy file.
+        const section = parsed.ratelimit as { entries?: unknown } | null | undefined
+        return section && typeof section === "object" ? filterEntries(section.entries) ?? [] : []
+      }
+      if (injected) return []
+      return legacyEntries()
     } catch {
       return []
     }
@@ -97,7 +128,14 @@ export function createRateLimitStore(deps: RateLimitStoreDeps = {}): RateLimitSt
 
   const save = (entries: StoredRateLimitInfo[]) => {
     try {
-      write(path, JSON.stringify({ entries }, null, 2))
+      if (injected) {
+        write(path, JSON.stringify({ entries }, null, 2))
+        return
+      }
+      const result = updateQuotaSection("ratelimit", () => ({ entries }), {
+        configPath: deps.dir ? join(deps.dir, "codebuddy-quota.json") : undefined,
+      })
+      if (result.ok) removeLegacyFile(legacyPath(deps.dir))
     } catch {
       // A rate-limit notice is best-effort; a failed write must not affect the proxy.
     }

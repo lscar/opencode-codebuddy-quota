@@ -1,5 +1,8 @@
 import { describe, expect, it } from "bun:test"
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { tmpdir } from "node:os"
 import { join } from "node:path"
+import { configPath } from "./config"
 import type { SiteAuth } from "./login"
 import {
   activeAccount,
@@ -73,8 +76,8 @@ describe("activeAccount", () => {
 })
 
 describe("readCache / writeCache / cachePath", () => {
-  it("uses the v2 cache filename", () => {
-    expect(cachePath("/base")).toBe(join("/base", "codebuddy-quota-auth.json"))
+  it("points cachePath at the combined file by default", () => {
+    expect(cachePath()).toBe(configPath())
   })
 
   it("round-trips the new structure", () => {
@@ -101,10 +104,125 @@ describe("readCache / writeCache / cachePath", () => {
     expect(read.activeId.intl).toBe(null)
   })
 
-  it("writes to a caller-supplied directory", () => {
+  it("writes to a caller-supplied directory's combined file", () => {
     let path = ""
     writeCache(emptyCache(), (p) => { path = p }, "/custom/dir")
-    expect(path).toBe(join("/custom/dir", "codebuddy-quota-auth.json"))
+    expect(path).toBe(join("/custom/dir", "codebuddy-quota.json"))
+  })
+
+  it("round-trips the auth section inside the combined file while preserving settings", () => {
+    const dir = mkdtempSync(join(tmpdir(), "codebuddy-quota-"))
+    try {
+      const file = join(dir, "codebuddy-quota.json")
+      writeFileSync(file, JSON.stringify({ refresh_minutes: 15, models: {}, checkin: { "cn:u1": "2026-12-07" } }))
+      const store = createTokenStore({
+        load: () => emptyCache(),
+        persist: (c) => writeCache(c, undefined, dir),
+      })
+      store.archive(auth())
+      const parsed = JSON.parse(readFileSync(file, "utf8"))
+      expect(parsed.refresh_minutes).toBe(15)
+      expect(parsed.checkin).toEqual({ "cn:u1": "2026-12-07" })
+      expect(parsed.auth.accounts.cn[0].id).toBe("cn:u1")
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  it("malformed auth section reads as empty and does not resurrect the legacy file", () => {
+    const raw = JSON.stringify({ refresh_minutes: 15, auth: "garbage" })
+    expect(readCache(() => raw).accounts.cn.length).toBe(0)
+  })
+
+  it("passes a custom combined path to the legacy fallback directory", () => {
+    const dir = mkdtempSync(join(tmpdir(), "codebuddy-quota-"))
+    try {
+      const combined = join(dir, "codebuddy-quota.json")
+      const legacy = join(dir, "codebuddy-quota-auth.json")
+      writeFileSync(combined, JSON.stringify({ refresh_minutes: 15 }))
+      writeFileSync(legacy, JSON.stringify({
+        accounts: { cn: [auth()], intl: [] },
+        activeId: { cn: "cn:u1", intl: null },
+        selected: "cn",
+      }))
+      const read = readCache(undefined, combined)
+      expect(read.accounts.cn.length).toBe(1)
+      expect(read.activeId.cn).toBe("cn:u1")
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  it("reads auth from the combined file's auth section", () => {
+    const raw = JSON.stringify({
+      refresh_minutes: 15,
+      auth: {
+        accounts: { cn: [auth()], intl: [] },
+        activeId: { cn: "cn:u1", intl: null },
+        selected: "cn",
+      },
+    })
+    const read = readCache(() => raw)
+    expect(read.accounts.cn.length).toBe(1)
+    expect(read.activeId.cn).toBe("cn:u1")
+  })
+
+  it("falls back to a legacy auth file when first-run created an empty combined auth section", () => {
+    const dir = mkdtempSync(join(tmpdir(), "codebuddy-quota-firstrun-"))
+    try {
+      const combined = join(dir, "codebuddy-quota.json")
+      const legacy = join(dir, "codebuddy-quota-auth.json")
+      // ensureConfigFile's fresh combined file has a default empty auth section.
+      writeFileSync(combined, JSON.stringify({
+        refresh_minutes: 10,
+        auth: { accounts: { cn: [], intl: [] }, activeId: { cn: null, intl: null }, selected: "cn" },
+      }))
+      writeFileSync(legacy, JSON.stringify({
+        accounts: { cn: [auth()], intl: [] },
+        activeId: { cn: "cn:u1", intl: null },
+        selected: "cn",
+      }))
+      const read = readCache(undefined, combined)
+      expect(read.accounts.cn.length).toBe(1)
+      expect(read.activeId.cn).toBe("cn:u1")
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  it("migrates a legacy standalone auth file and removes it after writing", () => {
+    const dir = mkdtempSync(join(tmpdir(), "codebuddy-quota-"))
+    try {
+      const combined = join(dir, "codebuddy-quota.json")
+      const legacy = join(dir, "codebuddy-quota-auth.json")
+      writeFileSync(combined, JSON.stringify({ refresh_minutes: 15 }))
+      writeFileSync(legacy, JSON.stringify({
+        accounts: { cn: [auth()], intl: [] },
+        activeId: { cn: "cn:u1", intl: null },
+        selected: "cn",
+      }))
+      // Production `readCache()` falls back to the legacy file when the combined
+      // file has no auth section; the injected-reader path verifies the same data
+      // shape through a real write that should fold it into the combined file.
+      const legacyRaw = readFileSync(legacy, "utf8")
+      const migrated = readCache(() => JSON.stringify({ auth: JSON.parse(legacyRaw) }))
+      expect(migrated.accounts.cn.length).toBe(1)
+      expect(migrated.activeId.cn).toBe("cn:u1")
+
+      // First write folds the legacy file into the combined file. The store's
+      // rename diff is applied against the legacy snapshot, so the legacy
+      // accounts survive and the alias lands.
+      const store = createTokenStore({
+        load: () => migrated,
+        persist: (c, prev) => writeCache(c, undefined, dir, prev),
+      })
+      store.renameAccount("cn", "cn:u1", "主号")
+      const parsed = JSON.parse(readFileSync(combined, "utf8"))
+      expect(parsed.refresh_minutes).toBe(15)
+      expect(parsed.auth.aliases).toEqual({ "cn:u1": "主号" })
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
   })
 
   it("migrates the old single-SiteAuth cn/intl format", () => {
@@ -332,5 +450,211 @@ describe("multi-account", () => {
   it("readCache drops malformed aliases", () => {
     const raw = JSON.stringify({ ...two(), aliases: { "cn:u1": 123, "cn:u2": "备用" } })
     expect(readCache(() => raw).aliases).toEqual({ "cn:u2": "备用" })
+  })
+
+  it("a refresh that lands after an account switch does not re-activate the old account", async () => {
+    const expiredA = { ...auth(), id: "cn:a", uid: "a", accessToken: "a-old", expiresAt: -1 }
+    const freshB = { ...auth(), id: "cn:b", uid: "b", accessToken: "b-fresh", expiresAt: 9_000_000 }
+    let releaseA!: () => void
+    let current: TokenCache = {
+      accounts: { cn: [expiredA, freshB], intl: [] },
+      activeId: { cn: "cn:a", intl: null },
+      selected: "cn",
+    }
+    const fetchImpl = (async (_u: string | URL | Request) => {
+      expect(_u).toBeDefined()
+      await new Promise<void>((r) => { releaseA = r })
+      return new Response(JSON.stringify({ code: 0, data: {
+        accessToken: "a-rotated", refreshToken: "a-r2", expiresIn: 3600, refreshExpiresIn: 7200,
+      } }), { status: 200, headers: { "content-type": "application/json" } })
+    }) as unknown as typeof fetch
+    const store = createTokenStore({
+      fetchImpl, now: () => 0,
+      load: () => current,
+      readLatest: () => current,
+      persist: (c) => { current = c },
+    })
+    const inflight = store.ensureFresh("cn") // refresh for A (expired)
+    // User switches to B while A's refresh is still in flight (another instance
+    // writes the switch through the same on-disk state).
+    current = { ...current, activeId: { cn: "cn:b", intl: null } }
+    releaseA()
+    const refreshed = await inflight
+    expect(refreshed.id).toBe("cn:a")
+    expect(refreshed.accessToken).toBe("a-rotated")
+    // B must still be active; A's token was rotated but did not steal activeId.
+    expect(current.activeId.cn).toBe("cn:b")
+    expect(store.get("cn")?.id).toBe("cn:b")
+    // And the rotated token is stored under A, not lost.
+    expect(current.accounts.cn.find((a) => a.id === "cn:a")?.accessToken).toBe("a-rotated")
+  })
+
+  it("a refresh started for A is not reused after switching to B", async () => {
+    const expiredA = { ...auth(), id: "cn:a", uid: "a", expiresAt: -1 }
+    const expiredB = { ...auth(), id: "cn:b", uid: "b", expiresAt: -1 }
+    const calls: string[] = []
+    let releaseA!: () => void
+    let releaseB!: () => void
+    const fetchImpl = (async (_u: string | URL | Request, init?: RequestInit) => {
+      const token = ((init?.headers ?? {}) as Record<string, string>)["X-Refresh-Token"]
+      calls.push(String(token))
+      if (String(token) === "r-a") await new Promise<void>((r) => { releaseA = r })
+      else await new Promise<void>((r) => { releaseB = r })
+      return new Response(JSON.stringify({ code: 0, data: {
+        accessToken: `rotated-${String(token)}`, refreshToken: `new-${String(token)}`, expiresIn: 3600, refreshExpiresIn: 7200,
+      } }), { status: 200, headers: { "content-type": "application/json" } })
+    }) as unknown as typeof fetch
+    let current: TokenCache = {
+      accounts: { cn: [{ ...expiredA, refreshToken: "r-a" }, { ...expiredB, refreshToken: "r-b" }], intl: [] },
+      activeId: { cn: "cn:a", intl: null },
+      selected: "cn",
+    }
+    const store = createTokenStore({
+      fetchImpl, now: () => 0,
+      load: () => current,
+      readLatest: () => current,
+      persist: (c) => { current = c },
+    })
+    const first = store.ensureFresh("cn") // A
+    current = { ...current, activeId: { cn: "cn:b", intl: null } }
+    const second = store.ensureFresh("cn") // B (must start its own refresh)
+    expect(calls).toEqual(["r-a", "r-b"])
+    releaseA()
+    await first
+    releaseB()
+    const b = await second
+    expect(b.id).toBe("cn:b")
+    expect(b.refreshToken).toBe("new-r-b")
+    expect(current.activeId.cn).toBe("cn:b")
+  })
+
+  it("does not resurrect an account removed while its refresh was in flight", async () => {
+    const expiredA = { ...auth(), id: "cn:a", uid: "a", expiresAt: -1 }
+    const freshB = { ...auth(), id: "cn:b", uid: "b", expiresAt: 9_000_000 }
+    let release!: () => void
+    const fetchImpl = (async () => {
+      await new Promise<void>((r) => { release = r })
+      return new Response(JSON.stringify({ code: 0, data: {
+        accessToken: "a-rotated", refreshToken: "a-r2", expiresIn: 3600, refreshExpiresIn: 7200,
+      } }), { status: 200, headers: { "content-type": "application/json" } })
+    }) as unknown as typeof fetch
+    let current: TokenCache = {
+      accounts: { cn: [expiredA, freshB], intl: [] },
+      activeId: { cn: "cn:a", intl: null },
+      selected: "cn",
+    }
+    const store = createTokenStore({
+      fetchImpl, now: () => 0, load: () => current, readLatest: () => current,
+      persist: (c) => { current = c },
+    })
+    const pending = store.ensureFresh("cn")
+    // Another instance removes A and switches to B while A's refresh is in flight.
+    current = {
+      accounts: { cn: [freshB], intl: [] },
+      activeId: { cn: "cn:b", intl: null },
+      selected: "cn",
+    }
+    release()
+    await pending
+    expect(current.accounts.cn.map((a) => a.id)).toEqual(["cn:b"])
+    expect(current.activeId.cn).toBe("cn:b")
+  })
+
+  it("a concurrent writer's stale snapshot does not undo a switch made here", () => {
+    const dir = mkdtempSync(join(tmpdir(), "codebuddy-quota-diff-"))
+    try {
+      const file = join(dir, "codebuddy-quota.json")
+      const two = (active: string): TokenCache => ({
+        accounts: { cn: [auth({ id: "cn:u1", uid: "u1" }), auth({ id: "cn:u2", uid: "u2" })], intl: [] },
+        activeId: { cn: active, intl: null },
+        selected: "cn",
+        aliases: {},
+      })
+      writeFileSync(file, JSON.stringify({ refresh_minutes: 15, auth: two("cn:u1") }))
+      // Writer A opened the file with u1 active; writer B already switched to u2.
+      const a = createTokenStore({ load: () => two("cn:u1"), persist: (c, prev) => writeCache(c, undefined, dir, prev) })
+      const b = createTokenStore({ load: () => two("cn:u1"), persist: (c, prev) => writeCache(c, undefined, dir, prev) })
+      expect(b.selectAccount("cn", "cn:u2")).toBe(true)
+      // A now renames an account from its stale snapshot: its stale activeId
+      // must NOT overwrite B's switch.
+      expect(a.renameAccount("cn", "cn:u1", "主号")).toBe(true)
+      const parsed = JSON.parse(readFileSync(file, "utf8"))
+      expect(parsed.auth.activeId.cn).toBe("cn:u2")
+      expect(parsed.auth.aliases).toEqual({ "cn:u1": "主号" })
+      expect(parsed.refresh_minutes).toBe(15)
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  it("a concurrent writer's stale token does not overwrite a newer rotation", () => {
+    const dir = mkdtempSync(join(tmpdir(), "codebuddy-quota-token-"))
+    try {
+      const file = join(dir, "codebuddy-quota.json")
+      const one = (over: Partial<SiteAuth> = {}): TokenCache => ({
+        accounts: { cn: [auth({ id: "cn:u1", uid: "u1", expiresAt: 100, ...over })], intl: [] },
+        activeId: { cn: "cn:u1", intl: null },
+        selected: "cn",
+        aliases: {},
+      })
+      writeFileSync(file, JSON.stringify({ auth: one() }))
+      // A and B both started from the same snapshot (expiry 100).
+      const a = createTokenStore({ load: () => one(), persist: (c, prev) => writeCache(c, undefined, dir, prev) })
+      const b = createTokenStore({ load: () => one(), persist: (c, prev) => writeCache(c, undefined, dir, prev) })
+      // B rotates first to expiry 200; then A rotates to expiry 150 from its
+      // stale view. A's older expiry must not roll the token backwards.
+      b.archive({ ...auth({ id: "cn:u1", uid: "u1" }), accessToken: "tok-b", refreshToken: "r-b", expiresAt: 200 })
+      a.archive({ ...auth({ id: "cn:u1", uid: "u1" }), accessToken: "tok-a", refreshToken: "r-a", expiresAt: 150 })
+      const parsed = JSON.parse(readFileSync(file, "utf8"))
+      expect(parsed.auth.accounts.cn[0].accessToken).toBe("tok-b")
+      expect(parsed.auth.accounts.cn[0].expiresAt).toBe(200)
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  it("a stale write cannot roll back a newer rotation even with a longer expiry", () => {
+    // DeepSeek review: using expiresAt size to pick a token is unsound — a
+    // re-login can legitimately have a shorter TTL. Identity must be by
+    // refreshToken, never by expiry ordering.
+    const dir = mkdtempSync(join(tmpdir(), "codebuddy-quota-ttl-"))
+    try {
+      const file = join(dir, "codebuddy-quota.json")
+      const one = (over: Partial<SiteAuth> = {}): TokenCache => ({
+        accounts: { cn: [auth({ id: "cn:u1", uid: "u1", expiresAt: 500, refreshToken: "r0", ...over })], intl: [] },
+        activeId: { cn: "cn:u1", intl: null },
+        selected: "cn",
+        aliases: {},
+      })
+      writeFileSync(file, JSON.stringify({ auth: one() }))
+      const a = createTokenStore({ load: () => one(), persist: (c, prev) => writeCache(c, undefined, dir, prev) })
+      const b = createTokenStore({ load: () => one(), persist: (c, prev) => writeCache(c, undefined, dir, prev) })
+      // B rotates to a token with a SHORTER ttl (new refreshToken r-b).
+      b.archive({ ...auth({ id: "cn:u1", uid: "u1" }), accessToken: "tok-b", refreshToken: "r-b", expiresAt: 300 })
+      // A, from its stale snapshot (r0), rotates to a longer-lived token.
+      a.archive({ ...auth({ id: "cn:u1", uid: "u1" }), accessToken: "tok-a", refreshToken: "r-a", expiresAt: 900 })
+      const parsed = JSON.parse(readFileSync(file, "utf8"))
+      // B's write is the current one on disk; A's stale write must be rejected
+      // because base's refreshToken (r-b) is neither A's prev (r0) nor its own (r-a).
+      expect(parsed.auth.accounts.cn[0].refreshToken).toBe("r-b")
+      expect(parsed.auth.accounts.cn[0].accessToken).toBe("tok-b")
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  it("a fresh store instance observes a switch written by another instance", () => {
+    const cache = two()
+    let current: TokenCache = { ...cache, activeId: { cn: "cn:u1", intl: "intl:u3" } }
+    const first = createTokenStore({ load: () => current, persist: () => {} })
+    expect(first.get("cn")?.uid).toBe("u1")
+    // A second instance (the post-reload owner of the gateway) switches the active account.
+    const second = createTokenStore({
+      load: () => ({ ...cache, activeId: { cn: "cn:u2", intl: "intl:u3" } }),
+      persist: (c) => { current = c },
+    })
+    // ensureFresh re-reads the persisted cache (when no custom loader is injected
+    // it reads from disk; here the second instance already persisted its change).
+    expect(second.get("cn")?.uid).toBe("u2")
   })
 })

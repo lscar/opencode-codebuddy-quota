@@ -63,6 +63,7 @@ function fakeStore(opts: {
     renameAccount: () => false,
     removeAccount: () => false,
     aliasOf: () => null,
+    reload: () => {},
     _selects: [],
     _cache: () => cache,
     _setFailed: (s, v) => { failed[s] = v },
@@ -176,14 +177,21 @@ describe("RPC handler assembly", () => {
 
   it("archives the account after a successful login", async () => {
     let archived = false
+    let checkinResets = 0
+    let accountChanges = 0
     const handlers = makeRpcHandlers({
       store: fakeStore({ onArchive: () => { archived = true } }),
       source: fakeSource(), log: () => {},
       performLogin: async () => validAuth("intl"),
+      checkin: { read: async () => { throw new Error("never") }, claim: async () => ({ ok: false as const, unavailable: true as const }), reset: () => { checkinResets += 1 } },
+      onAccountChange: () => { accountChanges += 1 },
     })
     const out = await handlers.login({ site: "intl" })
     expect(out.ok).toBe(true)
     expect(archived).toBe(true)
+    // A re-login/add can change which account check-in status and catalogs belong to.
+    expect(checkinResets).toBe(1)
+    expect(accountChanges).toBe(1)
   })
 
   it("returns an error result (never throws) when login fails", async () => {
@@ -616,6 +624,33 @@ describe("check-in and account RPC handlers", () => {
     expect(out).toEqual({ ok: true, alreadyCheckedIn: false, credit: 150, error: null })
   })
 
+  it("checkinClaim clears the site's quota cache after a successful claim", async () => {
+    let cleared: Site[] = []
+    const handlers = makeRpcHandlers({
+      ...baseDeps(),
+      source: fakeSource({ onClearFailure: (s) => { cleared.push(s) } }),
+      checkin: checkinSource(),
+    })
+    const out = await (handlers as unknown as {
+      checkinClaim(i: unknown): Promise<{ ok: boolean }>
+    }).checkinClaim({ site: "cn" })
+    expect(out.ok).toBe(true)
+    expect(cleared).toEqual(["cn"])
+  })
+
+  it("checkinClaim does not clear the quota cache when the claim is unavailable", async () => {
+    let cleared = false
+    const handlers = makeRpcHandlers({
+      ...baseDeps(),
+      source: fakeSource({ onClearFailure: () => { cleared = true } }),
+      checkin: checkinSource({ claim: async () => ({ ok: false as const, unavailable: true }) }),
+    })
+    await (handlers as unknown as {
+      checkinClaim(i: unknown): Promise<unknown>
+    }).checkinClaim({ site: "cn" })
+    expect(cleared).toBe(false)
+  })
+
   it("checkinClaim maps an unavailable activity to a clean answer", async () => {
     const handlers = makeRpcHandlers({
       ...baseDeps(),
@@ -662,6 +697,15 @@ describe("check-in and account RPC handlers", () => {
     // The import is fire-and-forget; let the microtask settle.
     await Promise.resolve()
     expect(imported.site).toBe("cn")
+  })
+
+  it("listAccounts reloads the persisted cache before reporting the active account", async () => {
+    let reloaded = 0
+    const store = fakeStore({ withAccount: "cn" })
+    ;(store as unknown as { reload: () => void }).reload = () => { reloaded += 1 }
+    const handlers = makeRpcHandlers({ ...baseDeps(), store })
+    await handlers.listAccounts()
+    expect(reloaded).toBe(1)
   })
 
   it("removeAccount refuses the active account with a readable error", async () => {

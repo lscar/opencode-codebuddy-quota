@@ -78,17 +78,19 @@ export function createQuotaSource(deps: QuotaSourceDeps): QuotaSource {
     const epoch = state.epoch
     try {
       const reading = await deps.readForSite(site, signal)
-      // A clearFailure (new login) may have happened while this request was in
-      // flight. Its result belongs to the old token — return it to this caller
-      // but never cache it, so the next read fetches with the new token.
-      if (state.epoch !== epoch) return fresh(reading)
+      // A clearFailure (new login / account switch) may have happened while
+      // this request was in flight. Its result belongs to the old token: do
+      // not cache it AND do not hand it to the GUI, or the old account's
+      // numbers would be saved and shown under the new account. Answer with
+      // an errored empty reading so the caller refetches in a new epoch.
+      if (state.epoch !== epoch) return { ...EMPTY, stale: true, error: "account changed" }
       state.cached = { reading, at: now() }
       state.failedAt = null
       state.lastError = null
       return fresh(reading)
     } catch (error) {
       const message = String((error as Error)?.message ?? error)
-      if (state.epoch !== epoch) return fallback(state, message)
+      if (state.epoch !== epoch) return { ...EMPTY, stale: true, error: "account changed" }
       state.failedAt = now()
       state.lastError = message
       return fallback(state, message)

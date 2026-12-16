@@ -54,6 +54,9 @@ export interface HandlerDeps {
    * can re-import its provider models. A failure here never fails the login.
    */
   afterLogin?: (site: Site) => Promise<void>
+  /** Called after any change of the active account (switch, login, removal) so
+   * account-keyed caches (models, catalog) can be dropped. Never fails the caller. */
+  onAccountChange?: (site: Site) => void
   /** Background refresh interval in minutes; optional so existing callers need not set it. */
   refreshMinutes?: number
   /** Boot-time `overwrite_config` from the user's config; reported by `config`. */
@@ -278,6 +281,13 @@ export function makeRpcHandlers(deps: HandlerDeps): RpcHandlers {
           // so the GUI's post-login refresh retries upstream with the new token
           // immediately instead of replaying the old "needs login" verdict.
           deps.source.clearFailure(site)
+          // The account behind the check-in status may have changed (re-login or
+          // adding a second account); a cached reading from the old account must
+          // not be presented as the new one's.
+          deps.checkin?.reset(site)
+          // Models are entitled per account: drop the catalog cache so the next
+          // read uses this account, not whatever the previous one had.
+          deps.onAccountChange?.(site)
           deps.log(`${site} login complete`)
           // Re-import this account's models: a login after startup is the moment
           // a previously missing site becomes importable. Fire-and-forget — the
@@ -309,6 +319,9 @@ export function makeRpcHandlers(deps: HandlerDeps): RpcHandlers {
         if (!result.ok) {
           return { ok: false, alreadyCheckedIn: false, credit: 0, error: null }
         }
+        // Check-in credits land on the account balance. Drop the 30s quota
+        // cache so the GUI's post-claim refresh sees the credited total.
+        deps.source.clearFailure(site)
         return { ok: true, alreadyCheckedIn: result.alreadyCheckedIn, credit: result.credit, error: null }
       } catch (error) {
         const message = String((error as Error)?.message ?? error)
@@ -317,6 +330,10 @@ export function makeRpcHandlers(deps: HandlerDeps): RpcHandlers {
       }
     },
     async listAccounts() {
+      // Re-read the persisted cache first: a switch made by another plugin
+      // instance (the store is shared across reloads) lands on disk, and the
+      // dialog calls this right after switchAccount to repaint the active tag.
+      deps.store.reload()
       const state = deps.store.all()
       return {
         sites: siteInfo(state, (s) => deps.store.refreshFailed(s), (s, id) => deps.store.aliasOf(s, id)).sites,
@@ -334,6 +351,7 @@ export function makeRpcHandlers(deps: HandlerDeps): RpcHandlers {
       // fetches the newly active account instead of replaying stale numbers.
       deps.source.clearFailure(site)
       deps.checkin?.reset(site)
+      deps.onAccountChange?.(site)
       deps.log(`${site} switched to ${id}`)
       // The switched account can have a different entitlement/model list.
       // Fire-and-forget, mirroring the post-login re-import; never fail the
@@ -368,6 +386,7 @@ export function makeRpcHandlers(deps: HandlerDeps): RpcHandlers {
       }
       deps.source.clearFailure(site)
       deps.checkin?.reset(site)
+      deps.onAccountChange?.(site)
       deps.log(`${site} removed ${id}`)
       return { ok: true, error: null }
     },

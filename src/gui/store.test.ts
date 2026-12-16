@@ -65,6 +65,18 @@ describe("readQuota", () => {
     expect(o.quota.status).toBe("stale")
     expect(o.quota.remaining).toBe(6245.56)
   })
+
+  it("keeps the asked site when a fallback from the other site is rejected by the server", async () => {
+    const cn = (await readQuota({ getClient: () => client(async () => okBody) })).quota
+    const o = await readQuota({
+      getClient: () => client(async () => ({ ok: false, error: "no key" })),
+      fallback: cn,
+      site: "intl",
+    })
+    expect(o.kind).toBe("failed")
+    expect(o.quota.site).toBe("intl")
+    expect(o.quota.remaining).toBeNull()
+  })
 })
 
 describe("createQuotaStore", () => {
@@ -205,6 +217,26 @@ describe("createQuotaStore", () => {
     expect(await store.login("cn")).toBe(false)
     expect(reads).toBe(0)
   })
+
+  it("does not let an older site's reply overwrite the latest site", async () => {
+    const resolvers: Record<string, Array<() => void>> = { cn: [], intl: [] }
+    const store = createQuotaStore(() =>
+      client(async (input) => {
+        const s = input?.site ?? "cn"
+        await new Promise<void>((r) => { resolvers[s].push(r) })
+        return { ...okBody, site: s, remaining: s === "intl" ? 222 : 111 }
+      }),
+    )
+    const pIntl = store.refresh({ force: true, site: "intl" })
+    const pCn = store.refresh({ force: true, site: "cn" })
+    resolvers.cn[0]()
+    await pCn
+    expect(store.read().site).toBe("cn")
+    resolvers.intl[0]()
+    await pIntl
+    expect(store.read().site).toBe("cn")
+    expect(store.read().remaining).toBe(111)
+  })
 })
 
 describe("quota store account + checkin actions", () => {
@@ -230,12 +262,33 @@ describe("quota store account + checkin actions", () => {
     expect(reads()).toBeGreaterThan(0)
   })
 
-  it("claimCheckin does not refresh when the RPC fails", async () => {
+  it("checkinClaim does not refresh when the RPC fails", async () => {
     const { c, reads } = actionClient(async () => { throw new Error("boom") })
     const store = createQuotaStore(() => c)
     const result = await store.claimCheckin("cn")
     expect(result.ok).toBe(false)
     expect(reads()).toBe(0)
+  })
+
+  it("claimCheckin updates the reading with the refreshed quota", async () => {
+    let reads = 0
+    const c = {
+      read: async () => {
+        reads += 1
+        return reads === 1
+          ? { ...okBody, checkin: { site: "cn", active: true, checkedInToday: false, pending: true, credit: null, fetchedAt: null, stale: false, error: null } }
+          : okWithClaim
+      },
+      checkinClaim: async () => ({ ok: true, alreadyCheckedIn: false, credit: 150, error: null }),
+    }
+    const store = createQuotaStore(() => c)
+    await store.refresh({ force: true })
+    expect(store.read().checkin?.pending).toBe(true)
+    const result = await store.claimCheckin("cn")
+    expect(result).toEqual({ ok: true, credit: 150, error: null })
+    expect(reads).toBe(2)
+    expect(store.read().checkin?.checkedInToday).toBe(true)
+    expect(store.read().checkin?.pending).toBe(false)
   })
 
   it("switchAccount forwards to the RPC", async () => {
@@ -246,5 +299,84 @@ describe("quota store account + checkin actions", () => {
     const store = createQuotaStore(() => c)
     expect((await store.switchAccount("cn", "cn:u2")).ok).toBe(true)
     expect(switched).toBe("cn:u2")
+  })
+
+  it("switchAccount drops the old account's snapshot before refreshing", async () => {
+    let reads = 0
+    const old = { ...okBody, remaining: 111, checkin: { site: "cn", active: true, checkedInToday: true, pending: false, credit: 150, fetchedAt: null, stale: false, error: null } }
+    const fresh = { ...okBody, remaining: 999, checkin: { site: "cn", active: true, checkedInToday: false, pending: true, credit: null, fetchedAt: null, stale: false, error: null } }
+    let release: () => void = () => {}
+    const store = createQuotaStore(() => ({
+      read: async () => {
+        reads += 1
+        if (reads === 1) return old
+        await new Promise<void>((r) => { release = r })
+        return fresh
+      },
+      switchAccount: async () => ({ ok: true, error: null }),
+    }))
+    await store.refresh({ force: true, site: "cn" })
+    expect(store.snapshots().cn?.remaining).toBe(111)
+    const pending = store.switchAccount("cn", "cn:u2")
+    await Promise.resolve()
+    // While the post-switch refresh is in flight the old account's reading is gone.
+    expect(store.snapshots().cn).toBeUndefined()
+    release()
+    await pending
+    expect(store.snapshots().cn?.remaining).toBe(999)
+  })
+
+  it("switchAccount does not resurrect the old account's numbers when the refresh fails", async () => {
+    let reads = 0
+    const store = createQuotaStore(() => ({
+      read: async () => {
+        reads += 1
+        if (reads === 1) return okBody // old account, healthy
+        throw new Error("upstream down") // post-switch read fails
+      },
+      switchAccount: async () => ({ ok: true, error: null }),
+    }))
+    await store.refresh({ force: true, site: "cn" })
+    expect(store.read().remaining).toBe(6245.56)
+    await store.switchAccount("cn", "cn:u2")
+    // The failed post-switch read must not restore the old account's numbers:
+    // the reading may be an error state, but it carries no stale balance.
+    expect(store.read().remaining).toBeNull()
+    expect(store.snapshots().cn?.remaining ?? null).toBeNull()
+  })
+
+  it("keeps a snapshot per site and exposes the site being read", async () => {
+    let releaseIntl: () => void = () => {}
+    const store = createQuotaStore(() => ({
+      read: async (input) => {
+        const s = input.site ?? "cn"
+        if (s === "intl") await new Promise<void>((r) => { releaseIntl = r })
+        return { ...okBody, site: s, remaining: s === "intl" ? 222 : 111 }
+      },
+    }))
+    await store.refresh({ force: true, site: "cn" })
+    expect(store.snapshots().cn?.remaining).toBe(111)
+    const pending = store.refresh({ force: true, site: "intl" })
+    expect(store.pendingSite()).toBe("intl")
+    releaseIntl()
+    await pending
+    expect(store.pendingSite()).toBeNull()
+    expect(store.snapshots().intl?.remaining).toBe(222)
+    expect(store.snapshots().cn?.remaining).toBe(111)
+  })
+
+  it("refreshing without a site targets the site chosen last", async () => {
+    const calls: string[] = []
+    const store = createQuotaStore(() => ({
+      read: async (input) => {
+        const s = input.site ?? "cn"
+        calls.push(s)
+        return { ...okBody, site: s }
+      },
+    }))
+    await store.refresh({ force: true, site: "cn" })
+    calls.length = 0
+    await store.refresh({ maxAgeMs: 0 })
+    expect(calls).toEqual(["cn"])
   })
 })

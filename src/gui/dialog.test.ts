@@ -145,6 +145,60 @@ describe("adding a second account", () => {
   it("the add entry opens the login flow for that site", () => {
     expect(tsx).toContain("login(site())")
   })
+
+  it("site tags only select; a logged-out site is entered through the content-area login", () => {
+    // Clicking a tag used to start the browser login directly, which is easy to
+    // trigger when the user only wanted to look at the other site's balance.
+    expect(tsx).toContain("onClick={() => select(info.site)}")
+    expect(tsx).not.toContain("info.available ? select(info.site) : login(info.site)")
+  })
+
+  it("distinguishes a read failure from a missing login", () => {
+    expect(tsx).toContain("isErrorState")
+    expect(tsx).toContain("读取失败")
+    expect(tsx).toContain("未登录")
+    expect(tsx).toContain("重试")
+  })
+
+  it("shows the selected site's own snapshot, never the other site's numbers", () => {
+    expect(tsx).toContain("snapshots")
+    expect(tsx).toContain("view()")
+    expect(tsx).toContain("正在读取")
+  })
+
+  it("renders clicking elements as real buttons", () => {
+    expect(tsx).toContain("<button")
+    expect(tsx).toContain('type="button"')
+    expect(tsx).not.toContain("<div\n        class=\"cq-tag\"")
+  })
+
+  it("reports action failures instead of only ending busy", () => {
+    expect(tsx).toContain("actionError")
+    expect(tsx).toContain("登录失败")
+    expect(tsx).toContain("签到失败")
+    expect(tsx).toContain("切换账号失败")
+  })
+
+  it("switches the displayed site immediately on tag click instead of waiting for the request", () => {
+    // Previous behavior only called refresh(s) and left the dialog showing the
+    // old site until the RPC resolved, which was the visible "卡顿".
+    expect(tsx).toContain("selectedSite")
+    expect(tsx).toContain("setSelectedSite(s)")
+  })
+
+  it("drops the optimistic site choice once the store reports it, so later switches stay reactive", () => {
+    // If selectedSite is never cleared, `site()` freezes on the first clicked
+    // site and clicking back to the other tag becomes a no-op.
+    expect(tsx).toContain("setSelectedSite(null)")
+    expect(tsx).toContain("q().site === selectedSite()")
+  })
+
+  it("rejects a superseded refresh so an older pending refresh cannot suppress a newer site click", () => {
+    // Per-call busy gating was the other stall: a slow 刷新 held busy=true and
+    // select() dropped the tag click. The guard must be keyed by request id.
+    expect(tsx).toContain("refreshSeq")
+    expect(tsx).not.toContain("if (busy()) return")
+  })
 })
 
 describe("rate-limit cards", () => {

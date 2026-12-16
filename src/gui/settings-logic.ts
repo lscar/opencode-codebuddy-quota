@@ -83,6 +83,27 @@ export interface SearchOption {
   group: string
 }
 
+export type AccountWithSite = { id: string; label: string; site: "cn" | "intl" }
+
+/** Narrow the account list to one site for the per-site account manager. */
+export function accountsForSite(
+  sites: readonly { site: "cn" | "intl"; accounts: readonly { id: string; label: string }[] }[],
+  site: "cn" | "intl",
+): AccountWithSite[] {
+  return (sites.find((s) => s.site === site)?.accounts ?? []).map((a) => ({ ...a, site }))
+}
+
+/** One-line summary of a site's accounts, with the active one marked. Long labels are clipped. */
+export function accountSummary(info: {
+  accounts: readonly { id: string; label: string }[]
+  activeId: string | null
+}): string {
+  if (info.accounts.length === 0) return "未登录"
+  const labels = info.accounts.map((a) => (a.id === info.activeId ? `${a.label}（当前）` : a.label))
+  const text = `${labels.length} 个账号 · ${labels.join("、")}`
+  return text.length > 80 ? `${text.slice(0, 79)}…` : text
+}
+
 export interface ProviderModels {
   id: string
   models: Array<{ id: string; name: string }>

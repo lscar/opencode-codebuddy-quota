@@ -1,5 +1,5 @@
 import { describe, expect, it } from "bun:test"
-import { createModelsCache, toModelsList } from "./models-endpoint"
+import { createAccountAwareModelsCache, createModelsCache, toModelsList } from "./models-endpoint"
 
 describe("toModelsList", () => {
   it("shapes OpenAI's model list", () => {
@@ -68,5 +68,50 @@ describe("createModelsCache", () => {
     await expect(cache.get("cn")).rejects.toThrow("catalog HTTP 500")
     expect((await cache.get("cn")).data[0].id).toBe("cn-model")
     expect(calls).toBe(2)
+  })
+})
+
+describe("createAccountAwareModelsCache", () => {
+  it("refetches when the active account changes, even within the TTL", async () => {
+    let account = "acct-a"
+    const calls: string[] = []
+    const cache = createAccountAwareModelsCache(
+      async (_site, acct) => {
+        calls.push(acct)
+        return [{ id: `${acct}-model` }]
+      },
+      () => account,
+    )
+    expect((await cache.get("cn")).data[0].id).toBe("acct-a-model")
+    expect((await cache.get("cn")).data[0].id).toBe("acct-a-model")
+    expect(calls).toEqual(["acct-a"])
+    account = "acct-b"
+    expect((await cache.get("cn")).data[0].id).toBe("acct-b-model")
+    expect(calls).toEqual(["acct-a", "acct-b"])
+  })
+
+  it("invalidate drops the cached list and never caches a late fetch from the old account", async () => {
+    let account = "acct-a"
+    let releaseOld!: () => void
+    const calls: string[] = []
+    const cache = createAccountAwareModelsCache(
+      async (_site, acct) => {
+        calls.push(acct)
+        if (acct === "acct-a" && calls.length === 1) {
+          await new Promise<void>((r) => { releaseOld = r })
+        }
+        return [{ id: `${acct}-model` }]
+      },
+      () => account,
+    )
+    const first = cache.get("cn") // acct-a, pending
+    account = "acct-b"
+    cache.invalidate("cn")
+    const second = cache.get("cn") // acct-b, fresh
+    releaseOld()
+    expect((await first).data[0].id).toBe("acct-a-model") // caller keeps its own answer
+    expect((await second).data[0].id).toBe("acct-b-model")
+    // The late acct-a result must not have replaced acct-b's cache entry.
+    expect((await cache.get("cn")).data[0].id).toBe("acct-b-model")
   })
 })

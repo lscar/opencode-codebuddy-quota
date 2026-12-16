@@ -19,6 +19,10 @@ export interface Timers {
 
 export interface QuotaStore {
   read(): Quota
+  /** Last reading per site, so a site switch never borrows the other site's numbers. */
+  snapshots(): Partial<Record<Site, Quota>>
+  /** The site a read is currently the latest request for, or null when idle. */
+  pendingSite(): Site | null
   subscribe(listener: (q: Quota) => void): () => void
   refresh(options?: { force?: boolean; maxAgeMs?: number; site?: Site }): Promise<void>
   login(site: Site): Promise<boolean>
@@ -95,7 +99,10 @@ export async function readQuota(opts: {
     // Restore the fallback only for the explicit `ok:false` case (payload said
     // unavailable). A stale reading already carries the numbers we want.
     const quota =
-      normalized.status === "error" && opts.fallback && opts.fallback.remaining !== null
+      normalized.status === "error" &&
+      opts.fallback &&
+      opts.fallback.remaining !== null &&
+      (opts.site === undefined || opts.fallback.site === opts.site)
         ? { ...opts.fallback, status: "stale" as const, error: normalized.error }
         : withSite(normalized)
     return { kind: "failed", quota }
@@ -113,8 +120,15 @@ export function createQuotaStore(
   let timerId: unknown = null
   let started = false
   let lastSuccessAt = 0
+  let lastSuccessSite: Site | undefined
   let lastAttempt = 0
-  let inflight: { site?: Site; promise: Promise<ReadOutcome> } | null = null
+  let inflight: { site?: Site; seq: number; promise: Promise<ReadOutcome> } | null = null
+  let latestEmitSeq = 0
+  let nextSeq = 0
+  let latestSite: Site | null = null
+  let pendingFor: Site | null = null
+  let suppressedSite: Site | null = null
+  const bySite: Partial<Record<Site, Quota>> = {}
   const retry = { tries: 0, timer: null as unknown | null, cancelled: false }
   const listeners = new Set<(q: Quota) => void>()
 
@@ -123,16 +137,19 @@ export function createQuotaStore(
     for (const listener of listeners) listener(next)
   }
 
-  function clearRetry() {
+  function clearRetry(site?: Site) {
     timers.clearTimeout(retry.timer)
     retry.timer = null
     retry.tries = 0
     lastSuccessAt = now()
+    lastSuccessSite = site
   }
 
-  function onOutcome(o: ReadOutcome) {
-    if (o.kind === "ok") clearRetry()
+  function onOutcome(o: ReadOutcome, site?: Site) {
+    if (o.kind === "ok") clearRetry(site)
     else scheduleRetry()
+    const s = site ?? o.quota.site
+    bySite[s] = o.quota
     // Emit unless explicitly cleaned up. Unit callers refresh() without start(),
     // and gating emission on `started` froze their reading at the initial value.
     if (!retry.cancelled) emit(o.quota)
@@ -158,44 +175,60 @@ export function createQuotaStore(
   }
 
   async function runOnce(site?: Site): Promise<ReadOutcome> {
-    if (inflight) {
-      if (inflight.site !== site) {
-        await inflight.promise
-        return runOnce(site)
-      }
+    const target = site ?? latestSite ?? undefined
+    if (inflight && inflight.site === target) {
       const o = await inflight.promise
-      if (o.kind === "ok") clearRetry()
+      if (o.kind === "ok") clearRetry(target)
       return o
     }
-    // Only fall back to numbers belonging to the requested site — otherwise a
-  // failed intl read would display cn's balance and reroute later hovers to cn.
-  const fallback =
-    current.remaining !== null && (site === undefined || current.site === site) ? current : null
-    const entry: { site?: Site; promise: Promise<ReadOutcome> } = {
-      site,
+    // A different site may be requested while another site's read is still in
+    // flight. Starting it immediately avoids a stall; only the newest request
+    // may emit, so a late reply from the superseded site is discarded.
+    const seq = ++nextSeq
+    latestEmitSeq = seq
+    latestSite = target ?? null
+    pendingFor = target ?? null
+    // A failed read may fall back to `current`'s numbers. After an account
+    // switch that snapshot belongs to the old account and must never be
+    // resurrected for the new one (switchAccount clears `current` and marks
+    // the site suppressed).
+    const fallback =
+      suppressedSite !== target &&
+      current.remaining !== null &&
+      (target === undefined || current.site === target) ? current : null
+    const entry: { site?: Site; seq: number; promise: Promise<ReadOutcome> } = {
+      site: target,
+      seq,
       promise: Promise.resolve() as never,
     }
-    entry.promise = readQuota({ getClient: client, fallback, now: now(), site })
+    entry.promise = readQuota({ getClient: client, fallback, now: now(), site: target })
     inflight = entry
     try {
       const o = await entry.promise
-      onOutcome(o)
+      if (latestEmitSeq === seq) onOutcome(o, target)
       return o
     } finally {
-      inflight = null
+      if (inflight === entry) inflight = null
+      if (pendingFor === (target ?? null) && nextSeq === seq) pendingFor = null
     }
   }
 
   const refresh = async (options: { force?: boolean; maxAgeMs?: number; site?: Site } = {}) => {
+    const requested = options.site ?? latestSite ?? undefined
     if (options.force) {
       // A manual refresh (dialog button) is allowed during backoff and ends it early.
     } else if (retry.timer !== null) {
       return
-    } else if (now() - lastSuccessAt < (options.maxAgeMs ?? refreshMs)) {
+    } else if (
+      (requested === undefined || requested === lastSuccessSite) &&
+      now() - lastSuccessAt < (options.maxAgeMs ?? refreshMs)
+    ) {
+      // Freshness is per site: a cn read a second ago must not make a hover
+      // on intl look fresh and skip its first read.
       return
     }
     lastAttempt = now()
-    await runOnce(options.site)
+    await runOnce(requested)
   }
 
   const hasDocument = typeof globalThis.document !== "undefined"
@@ -233,6 +266,8 @@ export function createQuotaStore(
 
   return {
     read: () => current,
+    snapshots: () => bySite,
+    pendingSite: () => pendingFor,
     subscribe(listener) {
       listeners.add(listener)
       return () => listeners.delete(listener)
@@ -274,7 +309,19 @@ export function createQuotaStore(
       try {
         const result = (await fn({ site, id })) as { ok?: boolean; error?: string | null } | null
         const ok = result?.ok === true
-        if (ok) await refresh({ force: true, site })
+        if (ok) {
+          // Never let the previous account's numbers/check-in survive under the
+          // new account while the forced refresh is in flight or if it fails.
+          // `current` is the fallback source for failed reads; clearing it (and
+          // suppressing fallback for this site) stops an old-account snapshot
+          // from being resurrected when the post-switch read fails.
+          delete bySite[site]
+          const empty = normalizeQuota(null, { now: now() })
+          current = { ...empty, site }
+          suppressedSite = site
+          await refresh({ force: true, site })
+          suppressedSite = null
+        }
         return { ok, error: result?.error ?? null }
       } catch (error) {
         return { ok: false, error: String((error as Error)?.message ?? error) }

@@ -72,3 +72,49 @@ export function createModelsCache(
     },
   }
 }
+
+/**
+ * Wraps a models cache with an account-keyed invalidation hook: switching
+ * accounts can change the entitled model list, but the plain cache is keyed
+ * only by site and its pending promise would keep serving (or resolving later
+ * with) the previous account's catalog. `invalidate` bumps an epoch per site so
+ * an already-running fetch from the old account is neither reused nor cached.
+ */
+export function createAccountAwareModelsCache(
+  fetchModels: (site: Site, accountId: string) => Promise<readonly { id: string }[]>,
+  accountIdOf: (site: Site) => string | null,
+  now: () => number = Date.now,
+): { get(site: Site): Promise<ModelsListResponse>; invalidate(site: Site): void } {
+  const entries = new Map<Site, { at: number; value: ModelsListResponse; account: string }>()
+  const inFlight = new Map<string, Promise<ModelsListResponse>>()
+  const epoch: Record<Site, number> = { cn: 0, intl: 0 }
+  return {
+    async get(site: Site): Promise<ModelsListResponse> {
+      const account = accountIdOf(site) ?? ""
+      const cached = entries.get(site)
+      if (cached && cached.account === account && now() - cached.at < TTL_MS) return cached.value
+      const key = `${site}:${account}`
+      const pending = inFlight.get(key)
+      if (pending) return pending
+      const myEpoch = epoch[site]
+      const task = (async () => {
+        const models = await fetchModels(site, account)
+        const value = toModelsList(models, OWNED_BY[site])
+        // Never cache a catalog fetched for an account that is no longer active
+        // or whose site was invalidated while the request was in flight.
+        if (epoch[site] === myEpoch && (accountIdOf(site) ?? "") === account) {
+          entries.set(site, { at: now(), value, account })
+        }
+        return value
+      })().finally(() => {
+        if (inFlight.get(key) === task) inFlight.delete(key)
+      })
+      inFlight.set(key, task)
+      return task
+    },
+    invalidate(site: Site) {
+      epoch[site] += 1
+      entries.delete(site)
+    },
+  }
+}

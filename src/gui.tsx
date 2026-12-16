@@ -1,5 +1,6 @@
 import { Plugin, Slot, Style } from "@opencode/plugin/gui"
 import { createSignal, onCleanup } from "solid-js"
+import type { Site } from "./shared"
 import { CodebuddyQuota } from "../rpc"
 import { Battery } from "./gui/battery"
 import { QuotaDialog } from "./gui/dialog"
@@ -18,7 +19,7 @@ export default Plugin.define({
 
     // The client is read per request, not captured here: it changes when the
     // OpenCode server restarts, and a captured one would keep failing.
-    const store = createQuotaStore(() => ctx.client.rpc(CodebuddyQuota))
+      const store = createQuotaStore(() => ctx.client.rpc(CodebuddyQuota))
     const [quota, setQuota] = createSignal<Quota>(store.read())
     onCleanup(store.subscribe(setQuota))
     onCleanup(store.start())
@@ -47,18 +48,27 @@ export default Plugin.define({
         // render, not whatever scope `dialogs.open` happens to run in.
         const Live = () => {
           const [live, setLive] = createSignal<Quota>(store.read())
-          onCleanup(store.subscribe(setLive))
+          const [snapshots, setSnapshots] = createSignal(store.snapshots())
+          const [pendingSite, setPendingSite] = createSignal<Site | null>(store.pendingSite())
+          const sync = (q: Quota) => {
+            setLive(q)
+            setSnapshots(store.snapshots())
+            setPendingSite(store.pendingSite())
+          }
+          onCleanup(store.subscribe(sync))
           const model = () => ctx.screen.current()?.composer.model()
           return (
             <QuotaDialog
               quota={live()}
+              snapshots={snapshots()}
+              pendingSite={pendingSite()}
               ui={ctx.ui}
               currentModel={model()?.modelID}
               currentSite={siteOfProvider(model()?.providerID)}
               onRefresh={(site) => store.refresh({ force: true, site })}
               onLogin={(site) => store.login(site)}
-              onClaimCheckin={async (s) => { await store.claimCheckin(s) }}
-              onSwitchAccount={async (s, id) => { await store.switchAccount(s, id) }}
+              onClaimCheckin={(s) => store.claimCheckin(s)}
+              onSwitchAccount={(s, id) => store.switchAccount(s, id)}
               close={dialog.close}
             />
           )
@@ -69,8 +79,13 @@ export default Plugin.define({
 
     // Hover is the main way this refreshes: the background timer is only a safety
     // net, so pointing at the capsule pulls a reading that is older than a minute.
+    // Use the site the capsule is actually showing (store.read().site), not the
+    // last requested one, and respect the freshness window so a hover right after
+    // a switch does not re-request the old site and steal the emit sequence.
     const onHover = () => {
-      void store.refresh({ maxAgeMs: HOVER_MIN_AGE_MS, site: store.read().site })
+      const site = store.read().site
+      if (store.pendingSite() !== null) return
+      void store.refresh({ maxAgeMs: HOVER_MIN_AGE_MS, site })
     }
     const SITE_LABEL = { cn: "国内站", intl: "国际站" } as const
     // Any site needing login shows an amber dot outside the capsule. Read the

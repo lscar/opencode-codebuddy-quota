@@ -1,7 +1,8 @@
 import { describe, expect, it } from "bun:test"
 import { readFileSync } from "node:fs"
 import { join } from "node:path"
-import { allowedProviders, applyWriteResult, intervalOptions, makeConfigQueue, OFFICIAL_PROVIDERS, parseInterval, toChineseError, toSearchOptions } from "./settings-logic"
+import { allowedProviders, applyWriteResult, accountsForSite, accountSummary, intervalOptions, makeConfigQueue, OFFICIAL_PROVIDERS, parseInterval, toChineseError, toSearchOptions } from "./settings-logic"
+import type { SiteInfo } from "../shared"
 
 describe("intervalOptions", () => {
   it("offers 5/10/15/20/30 minutes with matching labels", () => {
@@ -155,8 +156,44 @@ describe("applyWriteResult", () => {
   it("failure with only one snapshot field keeps the other current", () => {
     expect(applyWriteResult(current, { ok: false, refreshMinutes: 20 }, { refreshMinutes: 20 }))
       .toEqual({ refreshMinutes: 20, overwrite: false })
-    expect(applyWriteResult(current, { ok: false, overwrite_config: true }, { overwrite_config: false }))
+    expect(applyWriteResult(current, { ok: false, overwrite_config: true }, { overwrite_config: true }))
       .toEqual({ refreshMinutes: 10, overwrite: true })
+  })
+})
+
+describe("accountsForSite", () => {
+  it("offers only the given site's accounts", () => {
+    const sites: SiteInfo[] = [
+      { site: "cn", available: true, accounts: [{ id: "cn:1", label: "国内号" }], activeId: "cn:1" },
+      { site: "intl", available: true, accounts: [{ id: "intl:1", label: "国际号" }], activeId: "intl:1" },
+    ]
+    expect(accountsForSite(sites, "cn")).toEqual([{ id: "cn:1", label: "国内号", site: "cn" }])
+    expect(accountsForSite(sites, "intl")).toEqual([{ id: "intl:1", label: "国际号", site: "intl" }])
+    expect(accountsForSite(sites, "intl").some((a) => a.site === "cn")).toBe(false)
+  })
+
+  it("returns an empty list when the site is unknown", () => {
+    expect(accountsForSite([], "cn")).toEqual([])
+  })
+})
+
+describe("accountSummary", () => {
+  it("marks the active account and lists the other labels", () => {
+    expect(accountSummary({
+      accounts: [{ id: "cn:1", label: "公司账号" }, { id: "cn:2", label: "个人-国内号" }],
+      activeId: "cn:2",
+    })).toBe("2 个账号 · 公司账号、个人-国内号（当前）")
+  })
+
+  it("says not logged in when a site has no accounts", () => {
+    expect(accountSummary({ accounts: [], activeId: null })).toBe("未登录")
+  })
+
+  it("clips a long list instead of overflowing the row", () => {
+    const long = Array.from({ length: 8 }, (_, i) => ({ id: `cn:${i}`, label: `非常长的账号别名${i}` }))
+    const text = accountSummary({ accounts: long, activeId: "cn:0" })
+    expect(text.length).toBeLessThanOrEqual(80)
+    expect(text.endsWith("…")).toBe(true)
   })
 })
 
@@ -212,5 +249,11 @@ describe("settings page wiring (smoke)", () => {
     expect(tsx).toContain("removeAccount({")
     expect(tsx).toContain("renameAccount({")
     expect(tsx).not.toContain("<li>过滤开关写入")
+    expect(tsx).toContain("manageAccounts(s.site)")
+    expect(tsx).not.toContain("sites().flatMap")
+    expect(tsx).toContain("accountSummary(s)")
+    expect(tsx).toContain("<For each={models()}>")
+    expect(tsx).not.toContain("models().map(")
+    expect(tsx).toContain("sitesLoaded")
   })
 })

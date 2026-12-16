@@ -1,4 +1,7 @@
 import { describe, expect, it } from "bun:test"
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
 import { createRateLimitStore, parseUnlockAt } from "./rate-limit-store"
 
 describe("parseUnlockAt", () => {
@@ -122,5 +125,60 @@ describe("rate-limit store", () => {
       now: () => 1000,
     })
     expect(() => store.record("cn", "m", { message: "x", retryAfter: null, at: 1000 })).not.toThrow()
+  })
+
+  it("stores entries under ratelimit in the combined file and keeps settings/auth", () => {
+    const dir = mkdtempSync(join(tmpdir(), "codebuddy-quota-"))
+    try {
+      const file = join(dir, "codebuddy-quota.json")
+      writeFileSync(file, JSON.stringify({ refresh_minutes: 15, auth: { selected: "cn" } }))
+      const store = createRateLimitStore({ dir, now: () => 1000 })
+      store.record("intl", "m", { message: "busy", retryAfter: "120", at: 1000 })
+      const parsed = JSON.parse(readFileSync(file, "utf8"))
+      expect(parsed.refresh_minutes).toBe(15)
+      expect(parsed.auth).toEqual({ selected: "cn" })
+      expect(parsed.ratelimit.entries).toHaveLength(1)
+      expect(store.list("intl")[0].message).toBe("busy")
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  it("reads the ratelimit section from a combined file", () => {
+    const raw = JSON.stringify({ ratelimit: { entries: [{ site: "cn", model: "m", message: "x", retryAfter: null, at: 1, unlockAt: null }] } })
+    const store = createRateLimitStore({ path: "x.json", readFile: () => raw, now: () => 1000 })
+    expect(store.list("cn").map((e) => e.model)).toEqual(["m"])
+  })
+
+  it("migrates a legacy ratelimit file and removes it after writing", () => {
+    const dir = mkdtempSync(join(tmpdir(), "codebuddy-quota-"))
+    try {
+      const file = join(dir, "codebuddy-quota.json")
+      const legacy = join(dir, "codebuddy-quota-ratelimit.json")
+      writeFileSync(file, JSON.stringify({ refresh_minutes: 15 }))
+      writeFileSync(legacy, JSON.stringify({ entries: [{ site: "cn", model: "m", message: "legacy", retryAfter: null, at: 1, unlockAt: null }] }))
+      const store = createRateLimitStore({ dir, now: () => 1000 })
+      expect(store.list("cn")[0].message).toBe("legacy")
+      store.record("cn", "m2", { message: "new", retryAfter: null, at: 1000 })
+      expect(existsSync(legacy)).toBe(false)
+      const parsed = JSON.parse(readFileSync(file, "utf8"))
+      expect(parsed.ratelimit.entries).toHaveLength(2)
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  it("does not throw when the combined file is malformed", () => {
+    const dir = mkdtempSync(join(tmpdir(), "codebuddy-quota-"))
+    try {
+      const file = join(dir, "codebuddy-quota.json")
+      writeFileSync(file, "{ bad")
+      const store = createRateLimitStore({ dir, now: () => 1000 })
+      expect(store.list("cn")).toEqual([])
+      expect(() => store.record("cn", "m", { message: "x", retryAfter: null, at: 1000 })).not.toThrow()
+      expect(readFileSync(file, "utf8")).toBe("{ bad")
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
   })
 })

@@ -1,4 +1,5 @@
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs"
+import { randomBytes } from "node:crypto"
+import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs"
 import { homedir } from "node:os"
 import { dirname, join } from "node:path"
 import { DEFAULT_PACKAGE_VERSION, isVersion } from "./package-spec"
@@ -122,6 +123,29 @@ export const DEFAULT_CONFIG: QuotaConfig = {
 export const CONFIG_FILE_NAME = "codebuddy-quota.json"
 
 /**
+ * State sections stored beside the editable settings in `codebuddy-quota.json`.
+ * Keeping them in one file means the plugin no longer scatters credentials,
+ * check-in history and rate-limit notices across `~/.config/opencode`.
+ */
+export const QUOTA_STATE_SECTIONS = ["auth", "checkin", "ratelimit"] as const
+export type QuotaStateSection = (typeof QUOTA_STATE_SECTIONS)[number]
+
+const emptyState = (): Record<QuotaStateSection, unknown> => ({
+  auth: { accounts: { cn: [], intl: [] }, activeId: { cn: null, intl: null }, selected: "cn", aliases: {} },
+  checkin: {},
+  ratelimit: { entries: [] },
+})
+
+/** Pick the state sections present in a parsed file, ignoring malformed values. */
+function stateSections(parsed: Record<string, unknown>): Partial<Record<QuotaStateSection, unknown>> {
+  const out: Partial<Record<QuotaStateSection, unknown>> = {}
+  for (const section of QUOTA_STATE_SECTIONS) {
+    if (isRecord(parsed[section])) out[section] = parsed[section]
+  }
+  return out
+}
+
+/**
  * This plugin's own version from its package.json. Config files record it as
  * `plugin_version` so an upgrade that changes defaults can refresh opted-in
  * files without a separate version counter to maintain by hand.
@@ -187,8 +211,14 @@ export function ensureConfigFile(deps: EnsureConfigDeps = {}): EnsureConfigResul
   // The opt-in flag is the one key a rewrite must carry over: dropping it would
   // silently unsubscribe the file from future upgrades.
   // Same layout as a settings write: models sorted, one mapping per line.
-  const render = (overwrite: boolean) =>
-    serializeConfig({ ...DEFAULT_CONFIG, overwrite_config: overwrite, plugin_version: currentVersion })
+  const render = (overwrite: boolean, state: Partial<Record<QuotaStateSection, unknown>> = {}) =>
+    serializeConfig({
+      ...DEFAULT_CONFIG,
+      overwrite_config: overwrite,
+      plugin_version: currentVersion,
+      ...emptyState(),
+      ...state,
+    })
 
   if (exists(path)) {
     const read = deps.readFile ?? ((p: string) => readFileSync(p, "utf8"))
@@ -218,7 +248,10 @@ export function ensureConfigFile(deps: EnsureConfigDeps = {}): EnsureConfigResul
     } catch {
       // The rewrite is what was asked for; a failed backup must not block it.
     }
-    write(path, render(true))
+    // The settings rewrite must not drop plugin state: credentials, check-in
+    // history and rate-limit notices live in the same file now.
+    const state = stateSections(parsed)
+    write(path, render(true, state))
     return { path, created: false, upgraded: true }
   }
 
@@ -323,6 +356,113 @@ function refreshMinutes(value: unknown): number | undefined {
 export interface LoadConfigDeps {
   configPath?: string
   readFile?: (path: string) => string
+}
+
+/** Read and parse the combined quota file. Null when missing, unreadable, or not a JSON object. */
+export function readQuotaFile(
+  path: string = configPath(),
+  readFile?: (p: string) => string,
+): Record<string, unknown> | null {
+  const read = readFile ?? ((p: string) => readFileSync(p, "utf8"))
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(read(path))
+  } catch {
+    return null
+  }
+  return isRecord(parsed) ? parsed : null
+}
+
+export interface QuotaSectionDeps {
+  configPath?: string
+  readFile?: (p: string) => string
+  writeFile?: (p: string, c: string) => void
+  mkdir?: (d: string) => void
+  exists?: (p: string) => boolean
+  /** Atomic replace: write a temp file in the same directory, then rename. */
+  rename?: (from: string, to: string) => void
+  /** Tighten the written file's mode (no-op where POSIX modes do not exist). */
+  chmod?: (p: string, mode: number) => void
+}
+
+/** The outcome of a section write; never throws. */
+export interface QuotaSectionWriteResult {
+  ok: boolean
+  error?: string
+}
+
+/**
+ * Read-modify-write one section of `codebuddy-quota.json` while preserving every
+ * other key and section. A malformed file or an unreadable existing file stops
+ * the write so another store's data is never wiped.
+ */
+export function updateQuotaSection(
+  section: QuotaStateSection,
+  mutate: (current: unknown, whole: Record<string, unknown>) => unknown,
+  deps: QuotaSectionDeps = {},
+): QuotaSectionWriteResult {
+  const path = deps.configPath ?? configPath()
+  const read = deps.readFile ?? ((p: string) => readFileSync(p, "utf8"))
+  const write = deps.writeFile ?? ((p: string, c: string) => writeFileSync(p, c, "utf8"))
+  const mkdir = deps.mkdir ?? ((d: string) => { mkdirSync(d, { recursive: true }) })
+  const exists = deps.exists ?? existsSync
+
+  let whole: Record<string, unknown>
+  let text: string
+  try {
+    text = read(path)
+    const parsed: unknown = JSON.parse(text)
+    if (!isRecord(parsed)) return { ok: false, error: "config file is not a JSON object" }
+    whole = parsed
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException)?.code === "ENOENT" && !exists(path)) {
+      whole = {}
+    } else {
+      return {
+        ok: false,
+        error: (error as Error)?.name === "SyntaxError" ? "config file is not valid JSON" : "cannot read config file",
+      }
+    }
+  }
+
+  const nextSection = mutate(whole[section], whole)
+  const next: Record<string, unknown> = { ...whole, [section]: nextSection }
+  const content = serializeConfig(next as ConfigFile)
+  if (deps.writeFile) {
+    // In-memory/test writer: no filesystem semantics to preserve.
+    try {
+      write(path, content)
+      return { ok: true }
+    } catch (error) {
+      return { ok: false, error: String((error as Error)?.message ?? error) }
+    }
+  }
+  try {
+    mkdir(dirname(path))
+    // Atomic replace: a crash mid-write cannot truncate the combined file that
+    // now holds credentials and settings. The temp file lives beside the target
+    // so rename stays on the same volume.
+    const chmod = deps.chmod ?? ((p: string, mode: number) => chmodSync(p, mode))
+    const rename = deps.rename ?? renameSync
+    const tmp = `${path}.tmp-${process.pid}-${Date.now()}-${randomBytes(6).toString("hex")}`
+    writeFileSync(tmp, content, { encoding: "utf8", mode: 0o600 })
+    try { chmod(tmp, 0o600) } catch { /* no-op where POSIX modes do not exist */ }
+    rename(tmp, path)
+    // Existing files created before the merge may still be 0644; tighten too.
+    try { chmod(path, 0o600) } catch { /* no-op where POSIX modes do not exist */ }
+    return { ok: true }
+  } catch (error) {
+    return { ok: false, error: String((error as Error)?.message ?? error) }
+  }
+}
+
+/** Best-effort removal of a legacy per-store file after it was folded into the combined file. */
+export function removeLegacyFile(path: string): void {
+  try {
+    unlinkSync(path)
+  } catch {
+    // Missing or locked: leaving a stale legacy file is harmless; it is only a migration input.
+  }
 }
 
 /**

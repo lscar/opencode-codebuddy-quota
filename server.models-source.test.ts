@@ -24,6 +24,11 @@ const imported: readonly ImportedModel[] = [{
 }]
 
 describe("createModelsSource", () => {
+  // The source is process-wide so the gateway's /models provider and every
+  // later setup observe the same invalidation; reset it between tests.
+  const resetModelsSource = () => {
+    delete (globalThis as unknown as { __codebuddyQuotaModelsSource?: unknown }).__codebuddyQuotaModelsSource
+  }
   it("never runs the npm-registry version lookup", async () => {
     // The source intentionally resolves offline inputs only (`server.ts`'s
     // import path still calls `latestTaggedVersion`). `latestTaggedVersion`
@@ -37,6 +42,7 @@ describe("createModelsSource", () => {
       hostsSeen.push(typeof input === "string" ? input : input instanceof URL ? input.href : input.url)
       throw new Error("network is unavailable in this test")
     }) as unknown as typeof fetch
+    resetModelsSource()
     try {
       const models = createModelsSource({
         loadConfig: () => DEFAULT_CONFIG,
@@ -46,7 +52,7 @@ describe("createModelsSource", () => {
         buildModels: (() => imported) as typeof import("./src/server/model-info").buildModels,
         log: () => {},
       })
-      const list = await models("cn")
+      const list = await models.get("cn")
       expect(list).toEqual({
         object: "list",
         data: [{ id: "hy4std", object: "model", created: 0, owned_by: "codebuddy-cn" }],
@@ -60,6 +66,7 @@ describe("createModelsSource", () => {
   it("does not resolve config or models-dev until a request is actually made", async () => {
     let configReads = 0
     let devReads = 0
+    resetModelsSource()
     const models = createModelsSource({
       loadConfig: () => { configReads += 1; return DEFAULT_CONFIG },
       readModelsDevCatalog: () => { devReads += 1; return null },
@@ -70,7 +77,7 @@ describe("createModelsSource", () => {
     })
     expect(configReads).toBe(0)
     expect(devReads).toBe(0)
-    await models("cn")
+    await models.get("cn")
     expect(configReads).toBe(1)
     expect(devReads).toBe(1)
   })

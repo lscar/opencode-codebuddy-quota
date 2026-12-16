@@ -35,7 +35,7 @@ OpenCode 插件：在状态栏显示 CodeBuddy 额度胶囊，并把 CodeBuddy �
 2. 在需要登录的站点标签上点「登录」，浏览器会打开授权页。
 3. 完成授权后插件自行轮询获取凭据，胶囊与弹窗自动刷新。
 
-凭据缓存位于 `~/.config/opencode/codebuddy-quota-auth.json`，可删除后重新登录。
+凭据、签到记录和限流状态都保存在 `~/.config/opencode/codebuddy-quota.json` 的 `auth` / `checkin` / `ratelimit` 分节中，可删除该文件后重新登录。
 
 ## 配置
 
@@ -60,7 +60,7 @@ OpenCode 插件：在状态栏显示 CodeBuddy 额度胶囊，并把 CodeBuddy �
 - `auto_checkin`：默认 `true`；启动时自动签到开关。关闭后只在弹窗里手动领取，启动不再检查。
 - `refresh_minutes`：后台拉取额度的间隔，1–30 分钟，默认 10。
 
-签到记录写在 `~/.config/opencode/codebuddy-quota-checkin.json`（按账号 id 记本地日期），可删除后重新签到。
+签到记录写在 `~/.config/opencode/codebuddy-quota.json` 的 `checkin` 分节（按账号 id 记本地日期），可删除该分节后重新签到。旧的 `codebuddy-quota-auth.json`、`codebuddy-quota-checkin.json`、`codebuddy-quota-ratelimit.json` 会在首次写入时自动合并并删除。
 
 默认配置见 `config.default.json`。
 

@@ -3,9 +3,8 @@ dist/
 *.log
 *.bak
 .DS_Store
-# plugin: user config + credential cache must never be committed
+# plugin: user config + credentials + check-in + rate-limit state must never be committed
 codebuddy-quota.json
-codebuddy-quota-auth.json
 
 # superpowers sdd scratch
 .superpowers-sdd/

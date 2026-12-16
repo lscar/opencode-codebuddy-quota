@@ -39,6 +39,20 @@ describe("refresh gating", () => {
     expect(state.calls).toBe(1)
   })
 
+  it("does not reuse cn's freshness window after switching to intl", async () => {
+    let calls: string[] = []
+    const store = createQuotaStore(() => ({
+      read: async (input) => {
+        const s = input.site ?? "cn"
+        calls.push(s)
+        return { ...okBody, site: s }
+      },
+    }))
+    await store.refresh({ force: true, site: "cn" })
+    await store.refresh({ maxAgeMs: HOVER_MIN_AGE_MS, site: "intl" })
+    expect(calls).toEqual(["cn", "intl"])
+  })
+
   it("runs a hover refresh once the reading is old enough", async () => {
     const { state, store } = counting()
     await store.refresh({ force: true })

@@ -14,7 +14,7 @@ import type { SiteAuth } from "./src/server/login"
 import { createDedupedLogger } from "./src/server/logger"
 import { buildModels } from "./src/server/model-info"
 import { warmLocalModel, type PrewarmDeps } from "./src/server/model-prewarm"
-import { createModelsCache, type ModelsListResponse } from "./src/server/models-endpoint"
+import { createAccountAwareModelsCache, type ModelsListResponse } from "./src/server/models-endpoint"
 import { readModelsDevCatalog } from "./src/server/models-dev"
 import type { ModelsDevCatalog } from "./src/server/pricing"
 import { latestTaggedVersion } from "./src/server/package-version"
@@ -26,7 +26,7 @@ import { scheduleStartupCheckin } from "./src/server/startup-checkin"
 import { createRateLimitStore } from "./src/server/rate-limit-store"
 import { makeRpcHandlers } from "./src/server/rpc-handlers"
 import { anySignal, timeoutSignal } from "./src/server/signal"
-import { createTokenStore } from "./src/server/token-store"
+import { sharedTokenStore } from "./src/server/token-store"
 import { fetchUpstream } from "./src/server/upstream"
 
 const UPSTREAM_TIMEOUT_MS = 15_000
@@ -47,19 +47,53 @@ export interface ModelsSourceDeps {
  * to a request that only needs the mapped model ids (provider writes still do
  * the version lookup through `importDeps`).
  */
-export function createModelsSource(deps: ModelsSourceDeps): (site: Site) => Promise<ModelsListResponse> {
-  const cache = createModelsCache(async (site) => {
-    const auth = deps.getAuth(site)
-    if (!auth) throw new Error(`no account for ${site}`)
-    const catalog = await deps.fetchCatalog({ site, auth })
-    return deps.buildModels({
-      catalog,
-      config: deps.loadConfig(),
-      modelsDev: deps.readModelsDevCatalog(),
-      log: deps.log,
-    })
-  })
-  return (site) => cache.get(site)
+interface ModelsSourceHolder {
+  get(site: Site): Promise<ModelsListResponse>
+  invalidate(site: Site): void
+  /** Rebind to the calling setup's deps; the cache itself stays process-wide. */
+  rebind(deps: ModelsSourceDeps): void
+}
+
+/**
+ * Process-wide model source. The gateway is bound once per process and reused
+ * across plugin reloads, so its `/models` provider would otherwise keep the
+ * first setup's cache while a later setup's deps differ. The source and its
+ * cache stay shared, but `rebind` updates the deps (getAuth/fetchCatalog/etc.)
+ * to the calling setup on every `createModelsSource` call, so a reload uses
+ * fresh closures without throwing away the shared cache.
+ */
+export function createModelsSource(
+  deps: ModelsSourceDeps,
+): { get(site: Site): Promise<ModelsListResponse>; invalidate(site: Site): void } {
+  const holder = globalThis as unknown as { __codebuddyQuotaModelsSource?: ModelsSourceHolder }
+  const existing = holder.__codebuddyQuotaModelsSource
+  if (existing) {
+    existing.rebind(deps)
+    return existing
+  }
+  // Mutable reference: cache callbacks always call the latest bound deps.
+  let current = deps
+  const cache = createAccountAwareModelsCache(
+    async (site) => {
+      const auth = current.getAuth(site)
+      if (!auth) throw new Error(`no account for ${site}`)
+      const catalog = await current.fetchCatalog({ site, auth })
+      return current.buildModels({
+        catalog,
+        config: current.loadConfig(),
+        modelsDev: current.readModelsDevCatalog(),
+        log: current.log,
+      })
+    },
+    (site) => current.getAuth(site)?.id ?? null,
+  )
+  const source: ModelsSourceHolder = {
+    get: (site: Site) => cache.get(site),
+    invalidate: (site: Site) => cache.invalidate(site),
+    rebind: (next: ModelsSourceDeps) => { current = next },
+  }
+  holder.__codebuddyQuotaModelsSource = source
+  return source
 }
 
 /** Injected seams so the startup decision can be tested without a real build. */
@@ -128,7 +162,7 @@ export default Plugin.define({
 
     // Restore both sites' credentials from the plugin-owned cache; no CLI auth
     // file is read, and no token ever reaches the GUI.
-    const store = createTokenStore()
+    const store = sharedTokenStore()
     // One shared store: the proxy records 429s and the read handler exposes them.
     const rateLimitStore = createRateLimitStore()
 
@@ -171,8 +205,14 @@ export default Plugin.define({
     // GET /v2/models is generated locally from the same mapped catalog the
     // provider import uses, so the advertised ids match what OpenCode can call.
     // The raw catalog per site is kept alongside so the settings page can list
-    // unmapped models without another network round trip.
-    const catalogBySite = new Map<Site, readonly CatalogModel[]>()
+    // unmapped models without another network round trip. The source and the
+    // catalog map are process-wide because the gateway survives reloads and its
+    // /models provider must see an account switch made by any later instance.
+    const sharedCatalogs = globalThis as unknown as {
+      __codebuddyQuotaCatalogs?: Map<Site, readonly CatalogModel[]>
+    }
+    if (!sharedCatalogs.__codebuddyQuotaCatalogs) sharedCatalogs.__codebuddyQuotaCatalogs = new Map()
+    const catalogBySite = sharedCatalogs.__codebuddyQuotaCatalogs
     const models = createModelsSource({
       loadConfig,
       readModelsDevCatalog,
@@ -185,6 +225,13 @@ export default Plugin.define({
       buildModels,
       log,
     })
+    // Invalidate the account-keyed model cache and the settings-page catalog
+    // snapshot whenever the active account can change: models are entitled per
+    // account and the cached catalog would otherwise belong to the old one.
+    const invalidateModels = (site: Site) => {
+      models.invalidate(site)
+      catalogBySite.delete(site)
+    }
 
     // One config read feeds both the warmup decision and proxy routing, so the
     // two can never disagree. startPrewarm fires the warmup asynchronously and
@@ -258,6 +305,7 @@ export default Plugin.define({
       readModelsDevCatalog,
       loadConfig,
       afterLogin: async (site) => importSite(site, await importDeps()),
+      onAccountChange: invalidateModels,
       checkin: checkinSource,
       checkinRecord: () => ({
         isChecked: (accountId, date) => isChecked(readRecord(), accountId, date),
@@ -289,7 +337,7 @@ export default Plugin.define({
           releaseGateway,
           createServer: () =>
             createProxy({
-              store, log, models, embeddingMode,
+              store, log, models: (site) => models.get(site), embeddingMode,
               rateLimitStore,
               localEmbeddingModel: config.local_embedding_model,
             }),

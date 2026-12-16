@@ -1,9 +1,10 @@
 import { describe, expect, it } from "bun:test"
-import { readFileSync } from "node:fs"
+import { mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs"
+import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { buildModels } from "./model-info"
 import type { ModelsDevCatalog } from "./pricing"
-import { configDir, configPath, DEFAULT_CONFIG, ensureConfigFile, loadConfig, opencodeConfigPath, pluginVersion, setModelExcluded, setModelMapping, setRefreshMinutes, setSettings } from "./config"
+import { configDir, configPath, DEFAULT_CONFIG, ensureConfigFile, loadConfig, opencodeConfigPath, pluginVersion, QUOTA_STATE_SECTIONS, readQuotaFile, removeLegacyFile, setModelExcluded, setModelMapping, setRefreshMinutes, setSettings, updateQuotaSection } from "./config"
 import { DEFAULT_PACKAGE_VERSION } from "./package-spec"
 
 describe("loadConfig", () => {
@@ -287,6 +288,91 @@ describe("configDir", () => {
   })
 })
 
+describe("combined quota file helpers", () => {
+  it("writes one section while preserving settings and other sections", () => {
+    const initial = JSON.stringify({
+      models: { m: { provider: "p", model: "m" } },
+      excluded_models: ["hy3"],
+      auth: { accounts: { cn: [], intl: [] } },
+      checkin: { "cn:u1": "2026-12-07" },
+    })
+    let text = initial
+    const deps = {
+      configPath: "/cfg/codebuddy-quota.json",
+      readFile: () => text,
+      writeFile: (_p: string, c: string) => { text = c },
+      mkdir: () => {},
+    }
+    const r = updateQuotaSection("ratelimit", () => ({ entries: [{ site: "cn", model: "m" }] }), deps)
+    expect(r.ok).toBe(true)
+    const parsed = JSON.parse(text)
+    expect(parsed.models).toEqual({ m: { provider: "p", model: "m" } })
+    expect(parsed.excluded_models).toEqual(["hy3"])
+    expect(parsed.auth).toEqual({ accounts: { cn: [], intl: [] } })
+    expect(parsed.checkin).toEqual({ "cn:u1": "2026-12-07" })
+    expect(parsed.ratelimit).toEqual({ entries: [{ site: "cn", model: "m" }] })
+  })
+
+  it("refuses to overwrite a malformed combined file", () => {
+    let wrote = false
+    const r = updateQuotaSection("auth", () => ({}), {
+      configPath: "/cfg/codebuddy-quota.json",
+      readFile: () => "{ not json",
+      writeFile: () => { wrote = true },
+    })
+    expect(r.ok).toBe(false)
+    expect(wrote).toBe(false)
+  })
+
+  it("starts from an empty object when the file does not exist", () => {
+    let text = ""
+    const r = updateQuotaSection("checkin", (current) => ({ ...(current as object), "cn:u1": "2026-12-07" }), {
+      configPath: "/cfg/codebuddy-quota.json",
+      readFile: () => { throw Object.assign(new Error("ENOENT"), { code: "ENOENT" }) },
+      exists: () => false,
+      writeFile: (_p: string, c: string) => { text = c },
+      mkdir: () => {},
+    })
+    expect(r.ok).toBe(true)
+    expect(JSON.parse(text)).toEqual({ checkin: { "cn:u1": "2026-12-07" } })
+  })
+
+  it("reads the combined file and returns null on malformed JSON", () => {
+    expect(readQuotaFile("/cfg/x.json", () => '{"a":1}')).toEqual({ a: 1 })
+    expect(readQuotaFile("/cfg/x.json", () => "{ bad")).toBe(null)
+  })
+
+  it("writes the combined file atomically via a temp file and chmods to 0600", () => {
+    const dir = mkdtempSync(join(tmpdir(), "codebuddy-quota-atomic-"))
+    try {
+      const file = join(dir, "codebuddy-quota.json")
+      writeFileSync(file, JSON.stringify({ refresh_minutes: 15, auth: { accounts: { cn: [], intl: [] } } }))
+      const renames: Array<[string, string]> = []
+      const chmods: Array<[string, number]> = []
+      const r = updateQuotaSection("checkin", () => ({ "cn:u1": "2026-12-07" }), {
+        configPath: file,
+        rename: (from, to) => { renames.push([from, to]); renameSync(from, to) },
+        chmod: (p, mode) => { chmods.push([p, mode]) },
+      })
+      expect(r.ok).toBe(true)
+      expect(renames).toHaveLength(1)
+      expect(renames[0]![1]).toBe(file)
+      expect(renames[0]![0]).not.toBe(file)
+      expect(chmods.some(([p, m]) => p === file && m === 0o600)).toBe(true)
+      const parsed = JSON.parse(readFileSync(file, "utf8"))
+      expect(parsed.refresh_minutes).toBe(15)
+      expect(parsed.checkin).toEqual({ "cn:u1": "2026-12-07" })
+      expect(readdirSync(dir).filter((n) => n.includes(".tmp-"))).toEqual([])
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  it("removes a legacy file without throwing when it is missing", () => {
+    expect(() => removeLegacyFile("/definitely/missing/file.json")).not.toThrow()
+  })
+})
+
 describe("ensureConfigFile", () => {
   const path = "/cfg/codebuddy-quota.json"
 
@@ -304,8 +390,16 @@ describe("ensureConfigFile", () => {
     const written = JSON.parse(writes.get(path)!)
     expect(written.plugin_version).toBe(pluginVersion())
     const { plugin_version: _marker, ...defaults } = written
-    expect(defaults).toEqual(DEFAULT_CONFIG)
+    expect(defaults).toEqual({
+      ...DEFAULT_CONFIG,
+      ...Object.fromEntries(QUOTA_STATE_SECTIONS.map((s) => [s, expect.anything()])),
+    })
     expect(written.overwrite_config).toBe(false)
+    expect(written.auth).toEqual({
+      accounts: { cn: [], intl: [] }, activeId: { cn: null, intl: null }, selected: "cn", aliases: {},
+    })
+    expect(written.checkin).toEqual({})
+    expect(written.ratelimit).toEqual({ entries: [] })
   })
 
   it("never overwrites a file that has not opted in", () => {
@@ -335,8 +429,33 @@ describe("ensureConfigFile", () => {
     expect(backups).toHaveLength(1)
     const written = JSON.parse(writes[0])
     expect(written.plugin_version).toBe(pluginVersion())
-    const { plugin_version: _marker, ...defaults } = written
+    const { plugin_version: _marker, auth, checkin, ratelimit, ...defaults } = written
     expect(defaults).toEqual({ ...DEFAULT_CONFIG, overwrite_config: true })
+    expect(auth).toBeDefined()
+    expect(checkin).toBeDefined()
+    expect(ratelimit).toBeDefined()
+  })
+
+  it("keeps existing auth/checkin/ratelimit state when rewriting opted-in defaults", () => {
+    let written = ""
+    const auth = { accounts: { cn: [{ id: "cn:u1" }], intl: [] }, activeId: { cn: "cn:u1", intl: null }, selected: "cn" }
+    ensureConfigFile({
+      configPath: path,
+      exists: () => true,
+      readFile: () => JSON.stringify({
+        overwrite_config: true,
+        plugin_version: "0.0.1",
+        auth,
+        checkin: { "cn:u1": "2026-12-07" },
+        ratelimit: { entries: [{ site: "cn", model: "m" }] },
+      }),
+      backup: () => {},
+      writeFile: (_p, content) => { written = content },
+    })
+    const parsed = JSON.parse(written)
+    expect(parsed.auth).toEqual(auth)
+    expect(parsed.checkin).toEqual({ "cn:u1": "2026-12-07" })
+    expect(parsed.ratelimit).toEqual({ entries: [{ site: "cn", model: "m" }] })
   })
 
   it("leaves an opted-in file alone when its plugin version is current or newer", () => {

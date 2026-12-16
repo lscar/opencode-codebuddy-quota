@@ -214,6 +214,31 @@ describe("createQuotaSource", () => {
     expect(calls).toBe(2)
   })
 
+  it("drops a late result from an old epoch instead of returning it as the new account's numbers", async () => {
+    const c = clock()
+    let loggedIn = false
+    let resolveOld!: (r: ReturnType<typeof reading>) => void
+    const src = createQuotaSource({
+      now: c.now,
+      readForSite: async () => {
+        if (!loggedIn) return new Promise((resolve) => { resolveOld = resolve })
+        return reading(6000)
+      },
+    })
+    const pending = src.read("cn")
+    loggedIn = true
+    src.clearFailure("cn")
+    resolveOld(reading(100))
+    const old = await pending
+    // The old request cannot hand the old account's 100 to the GUI: it comes
+    // back empty and errored so the caller refetches in the new epoch.
+    expect(old.remaining).toBeNull()
+    expect(old.stale).toBe(true)
+    expect(old.error).toBe("account changed")
+    const fresh = await src.read("cn")
+    expect(fresh.remaining).toBe(6000)
+  })
+
   it("a late old request does not overwrite the new in-flight single-flight slot", async () => {
     const c = clock()
     let loggedIn = false

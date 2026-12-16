@@ -1,10 +1,11 @@
 import type { JSX } from "solid-js"
 import { createSignal } from "solid-js"
+import { For } from "solid-js"
 import { SettingsPage } from "@opencode/plugin/gui"
 import type { SetupContext } from "@opencode/plugin/gui"
 import { CodebuddyQuota } from "../../rpc"
 import type { SiteInfo } from "../shared"
-import { allowedProviders, applyWriteResult, intervalOptions, makeConfigQueue, parseInterval, toChineseError, toSearchOptions, type SearchOption } from "./settings-logic"
+import { accountsForSite, accountSummary, allowedProviders, applyWriteResult, intervalOptions, makeConfigQueue, parseInterval, toChineseError, toSearchOptions, type SearchOption } from "./settings-logic"
 
 type Ctx = SetupContext<unknown>
 type Store = { setRefreshMs(ms: number): void }
@@ -30,6 +31,7 @@ export function registerSettings(ctx: Ctx, store: Store): void {
   // One in-flight write per model: a second toggle before the first resolves
   // would otherwise arrive out of order and desync the switch from the config.
   const writing = new Set<string>()
+  const [pendingModel, setPendingModel] = createSignal<string | null>(null)
   // All config writes share one queue so a stale write cannot land after a
   // newer one and clobber a different field (refresh / overwrite / models).
   const queueConfig = makeConfigQueue()
@@ -54,9 +56,18 @@ export function registerSettings(ctx: Ctx, store: Store): void {
     if (typeof v.auto_checkin === "boolean") setAutoCheckin(v.auto_checkin)
   }).catch(() => { /* keep the defaults */ })
 
+  const [sitesLoaded, setSitesLoaded] = createSignal(false)
+  const [accountError, setAccountError] = createSignal<string | null>(null)
   const loadAccounts = async () => {
-    const r = await rpc().listAccounts({}) as { sites?: SiteInfo[] }
-    setSites(r.sites ?? [])
+    try {
+      const r = await rpc().listAccounts({}) as { sites?: SiteInfo[] }
+      setSites(r.sites ?? [])
+      setSitesLoaded(true)
+      setAccountError(null)
+    } catch {
+      setSitesLoaded(true)
+      setAccountError("账号列表加载失败，请稍后重试")
+    }
   }
   void loadAccounts().catch(() => { /* no accounts to show */ })
 
@@ -146,14 +157,14 @@ export function registerSettings(ctx: Ctx, store: Store): void {
    * account, a second `select` picks the action. `prompt` refuses empty input,
    * so clearing an alias is its own option that sends `label: ""`.
    */
-  const manageAccounts = async () => {
-    const list = sites().flatMap((s) => s.accounts.map((a) => ({ ...a, site: s.site })))
+  const manageAccounts = async (site: "cn" | "intl") => {
+    const list = accountsForSite(sites(), site)
     if (list.length === 0) return
     const picked = await ctx.dialogs.select({
-      title: "管理账号",
+      title: `管理账号 · ${site === "cn" ? "国内站" : "国际站"}`,
       options: list.map((a) => ({
         title: a.label,
-        description: `${a.site === "cn" ? "国内站" : "国际站"} · ${a.id}`,
+        description: a.id,
         value: a,
       })),
     })
@@ -198,6 +209,7 @@ export function registerSettings(ctx: Ctx, store: Store): void {
   const writeExcluded = async (m: ModelItem, excluded: boolean) => {
     if (writing.has(m.id)) return
     writing.add(m.id)
+    setPendingModel(m.id)
     try {
       const r = await queueConfig(() => rpc().setModelExcluded({ codebuddyId: m.id, excluded })) as {
         ok?: boolean; error?: string | null
@@ -211,6 +223,7 @@ export function registerSettings(ctx: Ctx, store: Store): void {
       }
     } finally {
       writing.delete(m.id)
+      setPendingModel((cur) => (cur === m.id ? null : cur))
     }
   }
   const changeExcluded = (m: ModelItem, excluded: boolean) =>
@@ -281,24 +294,36 @@ export function registerSettings(ctx: Ctx, store: Store): void {
 
   const accountsSection = (): JSX.Element => (
     <Section title="账号">
-      {sites().map((s) => (
-        <Row
-          title={s.site === "cn" ? "国内站" : "国际站"}
-          description={`${s.accounts.length} 个账号${s.activeId ? ` · 当前「${s.accounts.find((a) => a.id === s.activeId)?.label ?? s.activeId}」` : ""}`}
-        >
-          <div style={{ display: "flex", "align-items": "center", gap: "8px" }}>
-            <ctx.ui.Button
-              variant="neutral"
-              onClick={() => void guard(() => addAccount(s.site), "无法添加账号")}
-            >
-              添加账号
-            </ctx.ui.Button>
-            <ctx.ui.Button variant="neutral" onClick={() => void guard(manageAccounts, "账号管理失败")}>
-              管理账号…
-            </ctx.ui.Button>
-          </div>
+      {!sitesLoaded() && (
+        <Row title="正在加载账号…" description="正在读取各站点的登录状态与账号列表" />
+      )}
+      {accountError() && (
+        <Row title={accountError()!}>
+          <ctx.ui.Button variant="neutral" onClick={() => { setAccountError(null); void loadAccounts() }}>
+            重试
+          </ctx.ui.Button>
         </Row>
-      ))}
+      )}
+      <For each={sites()}>
+        {(s) => (
+          <Row
+            title={s.site === "cn" ? "国内站" : "国际站"}
+            description={accountSummary(s)}
+          >
+            <div style={{ display: "flex", "align-items": "center", gap: "8px" }}>
+              <ctx.ui.Button
+                variant="neutral"
+                onClick={() => void guard(() => addAccount(s.site), "无法添加账号")}
+              >
+                添加账号
+              </ctx.ui.Button>
+              <ctx.ui.Button variant="neutral" onClick={() => void guard(() => manageAccounts(s.site), "账号管理失败")}>
+                管理账号…
+              </ctx.ui.Button>
+            </div>
+          </Row>
+        )}
+      </For>
     </Section>
   )
 
@@ -315,38 +340,44 @@ export function registerSettings(ctx: Ctx, store: Store): void {
           </ctx.ui.Button>
         </Row>
       ) : (
-        models().map((m) => (
-          <>
-            <Row
-              title={`${m.id}${done()[m.id] ? ` · 已配 ${done()[m.id]}` : (m.mapped ? " · 已映射" : "")}`}
-              description={m.excluded ? "已过滤：该模型不会加入本地 provider" : undefined}
-            >
-              <div style={{ display: "flex", "align-items": "center", gap: "8px" }}>
-                <Switch
-                  label={`过滤 ${m.id}`}
-                  checked={m.excluded}
-                  onChange={(v) => void changeExcluded(m, v)}
-                />
-                <ctx.ui.Button
-                  variant="neutral"
-                  onClick={() => (expanded() === m.id ? setExpanded(null) : setExpanded(m.id))}
+        <For each={models()}>
+          {(m) => {
+            const pending = () => pendingModel() === m.id
+            return (
+              <>
+                <Row
+                  title={`${m.id}${done()[m.id] ? ` · 已配 ${done()[m.id]}` : (m.mapped ? " · 已映射" : "")}`}
+                  description={m.excluded ? "已过滤：该模型不会加入本地 provider" : undefined}
                 >
-                  {expanded() === m.id ? "收起" : "编辑映射"}
-                </ctx.ui.Button>
-              </div>
-            </Row>
-            {expanded() === m.id && (
-              <Row
-                title={`选择映射 · ${m.id}`}
-                description="按厂商名或模型名前缀搜索；所有模型均可编辑"
-              >
-                <ctx.ui.Button variant="contrast" onClick={() => void pickMapping(m.id)}>
-                  打开搜索…
-                </ctx.ui.Button>
-              </Row>
-            )}
-          </>
-        ))
+                  <div style={{ display: "flex", "align-items": "center", gap: "8px" }}>
+                    <Switch
+                      label={`过滤 ${m.id}`}
+                      checked={m.excluded}
+                      onChange={(v) => void changeExcluded(m, v)}
+                    />
+                    {pending() && <span style={{ "font-size": "11px", opacity: "0.7" }}>保存中…</span>}
+                    <ctx.ui.Button
+                      variant="neutral"
+                      onClick={() => (expanded() === m.id ? setExpanded(null) : setExpanded(m.id))}
+                    >
+                      {expanded() === m.id ? "收起" : "编辑映射"}
+                    </ctx.ui.Button>
+                  </div>
+                </Row>
+                {expanded() === m.id && (
+                  <Row
+                    title={`选择映射 · ${m.id}`}
+                    description={pending() ? "正在保存过滤设置…" : "按厂商名或模型名前缀搜索；所有模型均可编辑"}
+                  >
+                    <ctx.ui.Button variant="contrast" onClick={() => void pickMapping(m.id)}>
+                      打开搜索…
+                    </ctx.ui.Button>
+                  </Row>
+                )}
+              </>
+            )
+          }}
+        </For>
       )}
     </Section>
   )
