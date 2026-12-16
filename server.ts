@@ -52,7 +52,13 @@ interface ModelsSourceHolder {
   invalidate(site: Site): void
   /** Rebind to the calling setup's deps; the cache itself stays process-wide. */
   rebind(deps: ModelsSourceDeps): void
+  /** Build id so a holder from an older code version is never reused. */
+  __version: string
 }
+
+// Bump whenever the holder's shape changes: a hot reload keeps globalThis but
+// re-runs this module, so stale holders must be discarded rather than trusted.
+const MODELS_SOURCE_VERSION = "v2-rebind"
 
 /**
  * Process-wide model source. The gateway is bound once per process and reused
@@ -67,7 +73,10 @@ export function createModelsSource(
 ): { get(site: Site): Promise<ModelsListResponse>; invalidate(site: Site): void } {
   const holder = globalThis as unknown as { __codebuddyQuotaModelsSource?: ModelsSourceHolder }
   const existing = holder.__codebuddyQuotaModelsSource
-  if (existing) {
+  // A hot reload can leave an object created by a previous code version on
+  // globalThis. It may lack `rebind` (older build) or carry stale closures.
+  // Only reuse a holder from *this* code version; otherwise rebuild cleanly.
+  if (existing && typeof existing.rebind === "function" && existing.__version === MODELS_SOURCE_VERSION) {
     existing.rebind(deps)
     return existing
   }
@@ -91,6 +100,7 @@ export function createModelsSource(
     get: (site: Site) => cache.get(site),
     invalidate: (site: Site) => cache.invalidate(site),
     rebind: (next: ModelsSourceDeps) => { current = next },
+    __version: MODELS_SOURCE_VERSION,
   }
   holder.__codebuddyQuotaModelsSource = source
   return source

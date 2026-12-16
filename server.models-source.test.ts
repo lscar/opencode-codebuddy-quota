@@ -29,6 +29,25 @@ describe("createModelsSource", () => {
   const resetModelsSource = () => {
     delete (globalThis as unknown as { __codebuddyQuotaModelsSource?: unknown }).__codebuddyQuotaModelsSource
   }
+
+  it("rebuilds cleanly when globalThis holds a stale holder from an older code version", async () => {
+    // Hot reload keeps globalThis but re-runs the module. An older build stored
+    // a holder with only get/invalidate (no rebind/version). Reading it must not
+    // throw `existing.rebind is not a function` and must yield a working source.
+    ;(globalThis as unknown as { __codebuddyQuotaModelsSource?: unknown }).__codebuddyQuotaModelsSource = {
+      get: () => Promise.reject(new Error("stale")),
+      invalidate: () => {},
+    }
+    const models = createModelsSource({
+      loadConfig: () => DEFAULT_CONFIG,
+      readModelsDevCatalog: () => null,
+      getAuth: (site) => auth(site),
+      fetchCatalog: (async () => catalog) as typeof import("./src/server/catalog").fetchCatalog,
+      buildModels: (() => imported) as typeof import("./src/server/model-info").buildModels,
+      log: () => {},
+    })
+    expect((await models.get("cn")).data[0].id).toBe("hy4std")
+  })
   it("never runs the npm-registry version lookup", async () => {
     // The source intentionally resolves offline inputs only (`server.ts`'s
     // import path still calls `latestTaggedVersion`). `latestTaggedVersion`
