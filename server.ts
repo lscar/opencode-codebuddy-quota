@@ -21,6 +21,8 @@ import { latestTaggedVersion } from "./src/server/package-version"
 import { createProxy } from "./src/server/proxy"
 import { createQuotaSource } from "./src/server/quota-source"
 import { createCheckinSource } from "./src/server/checkin-source"
+import { claimCheckin, fetchCheckinStatus } from "./src/server/checkin"
+import { claimAllAccounts, type AccountRef } from "./src/server/checkin-all"
 import { isChecked, localDate, markChecked, readRecord } from "./src/server/checkin-record"
 import { scheduleStartupCheckin } from "./src/server/startup-checkin"
 import { createRateLimitStore } from "./src/server/rate-limit-store"
@@ -322,16 +324,26 @@ export default Plugin.define({
       }),
     })
 
-    // One delayed check per startup: five minutes in, claim the active CN
-    // account's daily check-in if it has not been recorded for today.
+    // One delayed check per startup: five minutes in, claim the daily check-in
+    // for every account that has an open activity (not just the active one).
     const startupCheckin = scheduleStartupCheckin({
       enabled: () => loadConfig().auto_checkin,
-      currentCnAccount: () => store.get("cn"),
-      checkin: checkinSource,
-      record: () => ({ isChecked: (id, date) => isChecked(readRecord(), id, date) }),
-      mark: markChecked,
-      now: Date.now,
-      log,
+      check: () => claimAllAccounts({
+        accounts: () => {
+          const cache = store.all()
+          const all: AccountRef[] = []
+          for (const site of ["cn", "intl"] as Site[])
+            for (const auth of cache.accounts[site]) all.push({ site, auth })
+          return all
+        },
+        fresh: (site, accountId) => store.ensureFresh(site, accountId),
+        status: (auth) => fetchCheckinStatus({ auth }),
+        claim: (auth) => claimCheckin({ auth }),
+        isChecked: (accountId, date) => isChecked(readRecord(), accountId, date),
+        mark: markChecked,
+        now: Date.now,
+        log,
+      }),
     })
     // Local reverse proxy: providers point here; the proxy injects the current
     // site's JWT on each request. The first plugin instance binds the port; a

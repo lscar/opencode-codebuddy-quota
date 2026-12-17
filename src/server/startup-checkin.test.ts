@@ -1,19 +1,10 @@
 import { describe, expect, it } from "bun:test"
 import { scheduleStartupCheckin, STARTUP_CHECKIN_DELAY_MS } from "./startup-checkin"
-import type { ClaimResult } from "./checkin"
 
-const harness = (opts: {
-  enabled?: boolean
-  accountId?: string | null
-  record?: Record<string, string>
-  claim?: () => Promise<ClaimResult>
-  onChange?: () => void
-  now?: number
-} = {}) => {
+const harness = (opts: { enabled?: boolean; check?: () => Promise<void> } = {}) => {
   const scheduled: Array<{ fn: () => void; ms: number }> = []
   const cancelled: unknown[] = []
-  const logs: string[] = []
-  const marks: Array<{ id: string; date: string }> = []
+  let checks = 0
   const timer = {
     setTimeout: (fn: () => void, ms: number) => {
       const handle = { id: scheduled.length }
@@ -22,19 +13,15 @@ const harness = (opts: {
     },
     clearTimeout: (id: unknown) => { cancelled.push(id) },
   }
-  const record = { isChecked: (id: string, date: string) => opts.record?.[id] === date }
   const runner = scheduleStartupCheckin({
     enabled: () => opts.enabled ?? true,
-    currentCnAccount: () => (opts.accountId ? { id: opts.accountId } : null),
-    checkin: { claim: async () => opts.claim ? opts.claim() : { ok: true as const, alreadyCheckedIn: false, credit: 150 } },
-    record: () => record,
-    mark: (id, date) => { marks.push({ id, date }) },
-    now: () => opts.now ?? new Date(2026, 11, 7, 12).getTime(),
-    log: (m) => { logs.push(m) },
+    check: async () => {
+      checks += 1
+      if (opts.check) await opts.check()
+    },
     timer,
-    onChange: opts.onChange,
   })
-  return { runner, scheduled, cancelled, logs, marks, record }
+  return { runner, scheduled, cancelled, checks: () => checks }
 }
 
 describe("scheduleStartupCheckin", () => {
@@ -49,42 +36,10 @@ describe("scheduleStartupCheckin", () => {
     expect(harness({ enabled: false }).scheduled.length).toBe(0)
   })
 
-  it("skips when there is no CN account", async () => {
-    const h = harness({ accountId: null })
+  it("run() invokes the injected check", async () => {
+    const h = harness()
     await h.runner.run()
-    expect(h.marks.length).toBe(0)
-  })
-
-  it("skips when today's claim is already recorded", async () => {
-    const h = harness({ accountId: "cn:u1", record: { "cn:u1": "2026-12-07" } })
-    await h.runner.run()
-    expect(h.marks.length).toBe(0)
-  })
-
-  it("claims an unchecked-in account and records local date", async () => {
-    const h = harness({ accountId: "cn:u1" })
-    await h.runner.run()
-    expect(h.marks).toEqual([{ id: "cn:u1", date: "2026-12-07" }])
-  })
-
-  it("does not record when the activity is unavailable", async () => {
-    const h = harness({ accountId: "cn:u1", claim: async () => ({ ok: false as const, unavailable: true }) })
-    await h.runner.run()
-    expect(h.marks.length).toBe(0)
-    expect(h.logs.some((l) => l.includes("未开启"))).toBe(true)
-  })
-
-  it("does not record or throw when the claim fails", async () => {
-    const h = harness({ accountId: "cn:u1", claim: async () => { throw new Error("boom") } })
-    await expect(h.runner.run()).resolves.toBeUndefined()
-    expect(h.marks.length).toBe(0)
-  })
-
-  it("calls onChange after a successful claim", async () => {
-    let changes = 0
-    const h = harness({ accountId: "cn:u1", onChange: () => { changes += 1 } })
-    await h.runner.run()
-    expect(changes).toBe(1)
+    expect(h.checks()).toBe(1)
   })
 
   it("cancel clears the registered timer", () => {
