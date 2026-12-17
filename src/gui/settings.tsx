@@ -347,9 +347,9 @@ export function registerSettings(ctx: Ctx, store: Store): void {
                 >
                   <div style={{ display: "flex", "align-items": "center", gap: "8px" }}>
                     <Switch
-                      label={`过滤 ${m.id}`}
-                      checked={m.excluded}
-                      onChange={(v) => void changeExcluded(m, v)}
+                      label={`显示 ${m.id}`}
+                      checked={!m.excluded}
+                      onChange={(v) => void changeExcluded(m, !v)}
                     />
                     {pending() && <span style={{ "font-size": "11px", opacity: "0.7" }}>保存中…</span>}
                     <ctx.ui.Button

@@ -276,3 +276,16 @@ describe("settings page wiring (smoke)", () => {
     expect(tsx).toContain("sitesLoaded")
   })
 })
+
+describe("模型过滤开关语义", () => {
+  const tsx = readFileSync(join(import.meta.dir, "settings.tsx"), "utf8")
+  it("开关开=显示：checked 取反 excluded", () => {
+    expect(tsx).toContain("checked={!m.excluded}")
+    expect(tsx).toContain("onChange={(v) => void changeExcluded(m, !v)}")
+  })
+  it("label 文案为 显示 xxx，被排除时显示过滤说明", () => {
+    expect(tsx).toContain("label={`显示 ${m.id}`}")
+    expect(tsx).toContain('description={m.excluded ? "已过滤：该模型不会加入本地 provider" : undefined}')
+    expect(tsx).not.toContain("label={`过滤 ${m.id}`}")
+  })
+})
