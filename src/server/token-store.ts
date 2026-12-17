@@ -380,7 +380,7 @@ export async function refreshSite(
 export interface TokenStore {
   get(site: Site): SiteAuth | null
   activeAccount(site: Site): SiteAuth | null
-  ensureFresh(site: Site): Promise<SiteAuth>
+  ensureFresh(site: Site, accountId?: string): Promise<SiteAuth>
   archive(auth: SiteAuth): void
   select(site: Site): void
   /** Switch the active account inside one site. False when id is unknown or from another site. */
@@ -522,13 +522,17 @@ export function createTokenStore(deps: StoreDeps = {}): TokenStore {
       const id = cache.activeId[site]
       return id ? (refreshErrors[`${site}:${id}`] ?? false) : false
     },
-    ensureFresh: (site) => {
+    ensureFresh: (site, accountId) => {
       // Re-read storage unless a loader was injected (test doubles keep their
       // own in-memory state); production sees an account switch made by
       // another store instance in the same process.
       cache = readLatest()
       known = cache
-      const current = activeAccount(cache, site)
+      // An explicit accountId targets a non-active account (e.g. startup
+      // check-in across all accounts); without it, use the site's active one.
+      const current = accountId
+        ? (cache.accounts[site].find((a) => a.id === accountId) ?? null)
+        : activeAccount(cache, site)
       if (!current) return Promise.reject(new Error(`no account for ${site}`))
       if (!needsRefresh(current, nowOf())) return Promise.resolve(current)
       // Cooldown: a short-TTL token that is already inside the 5-minute window

@@ -370,6 +370,28 @@ describe("createTokenStore.ensureFresh", () => {
     expect(calls).toBe(1)
     expect(store.get("cn")?.refreshToken).toBe("r-new")
   })
+
+  it("ensureFresh(site, accountId) refreshes a non-active account without changing activeId", async () => {
+    let calls = 0
+    const fetchImpl = (async () => {
+      calls += 1
+      return new Response(JSON.stringify({ code: 0, data: {
+        accessToken: `a${calls}`, refreshToken: `r${calls}`, expiresIn: 100, refreshExpiresIn: 200,
+      } }), { status: 200, headers: { "content-type": "application/json" } })
+    }) as unknown as typeof fetch
+    const store = createTokenStore({ fetchImpl, now: () => 0, persist: () => {}, load: emptyCache })
+    const a1 = auth({ id: "cn:active", expiresAt: -1 })
+    const a2 = auth({ id: "cn:other", expiresAt: -1, accessToken: "old" })
+    store.archive(a1)
+    store.archive(a2) // becomes active
+    store.selectAccount("cn", "cn:active") // switch back so a2 is non-active
+    const before = store.all().activeId.cn
+    const fresh = await store.ensureFresh("cn", "cn:other")
+    expect(fresh.accessToken).not.toBe("old")
+    expect(store.all().activeId.cn).toBe(before)
+    expect(store.all().accounts.cn.find((a) => a.id === "cn:other")?.accessToken).toBe(fresh.accessToken)
+    expect(calls).toBe(1)
+  })
 })
 
 describe("multi-account", () => {
