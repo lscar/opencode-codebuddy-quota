@@ -177,6 +177,16 @@ describe("adding a second account", () => {
     expect(tsx).toContain("登录失败")
     expect(tsx).toContain("签到失败")
     expect(tsx).toContain("切换账号失败")
+    expect(tsx).toContain("删除账号失败")
+  })
+
+  it("offers a per-account delete entry only on non-active accounts", () => {
+    // The backend refuses to delete the active account, so the button is gated
+    // by row identity and uses an in-app confirmation (not window.confirm).
+    expect(tsx).toContain("{a.id !== info.activeId && (")
+    expect(tsx).toContain("onRemoveAccount")
+    expect(tsx).toContain("confirmRemove")
+    expect(tsx).not.toContain("window.confirm")
   })
 
   it("switches the displayed site immediately on tag click instead of waiting for the request", () => {
@@ -202,8 +212,9 @@ describe("adding a second account", () => {
 })
 
 describe("rate-limit cards", () => {
-  const rl = (model: string, unlockAt: number | null, site: "cn" | "intl" = "intl"): RateLimitInfo => ({
-    site, model, message: `${model} limited`, unlockAt,
+  const tsx = readFileSync(join(import.meta.dir, "dialog.tsx"), "utf8")
+  const rl = (model: string, unlockAt: number | null, site: "cn" | "intl" = "intl", accountId = "acct"): RateLimitInfo => ({
+    site, accountId, model, message: `${model} limited`, unlockAt,
   })
 
   it("picks the current model into current and keeps others separate", () => {
@@ -245,6 +256,11 @@ describe("rate-limit cards", () => {
     )
     expect(current).toBeUndefined()
     expect(others.map((x) => x.site)).toEqual(["cn"])
+  })
+
+  it("shows account-scoped copy for non-current limits", () => {
+    expect(tsx).toContain("该账号有限流")
+    expect(tsx).not.toContain("该站点有限流")
   })
 
   it("maps a CodeBuddy provider id to its site", () => {

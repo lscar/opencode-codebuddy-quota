@@ -5,7 +5,7 @@ import type { RateLimitStore } from "./rate-limit-store"
 import { apiHeaders, channelHeaders } from "./headers"
 import { SITE_ENDPOINTS } from "./login"
 import type { ModelsListResponse } from "./models-endpoint"
-import { isJsonContentType, normalizeUpstreamError } from "./openai-error"
+import { isJsonContentType, isQuotaExhausted, normalizeUpstreamError } from "./openai-error"
 import { collectSse, collectSseFromStream, toChatCompletion } from "./stream-collect"
 import type { TokenStore } from "./token-store"
 
@@ -470,10 +470,10 @@ export async function handleRequest(
   // Plain OpenAI clients expect a single JSON object. Upstream errors are never
   // aggregated; a chat error that is a JSON envelope gets normalized below so
   // clients can read the real reason instead of the HTTP status phrase.
-  // A successful chat request clears any prior limit for this (site, model) —
+  // A successful chat request clears any prior limit for this (account, model) —
   // covers both the streaming and aggregate paths, and never runs for a 429.
   if (isChat && upstream.ok && chatModel) {
-    try { deps.rateLimitStore?.clear(site, chatModel) } catch { /* best-effort */ }
+    try { deps.rateLimitStore?.clear(site, auth.id, chatModel) } catch { /* best-effort */ }
   }
 
   const isAggregate = !wantsStream && upstream.ok && isChat
@@ -512,15 +512,17 @@ export async function handleRequest(
 
   // 429 chat errors: record the model-level limit (best-effort) and rewrite the
   // body so the client sees the upstream reason. `text()` is read exactly once —
-  // both the recorder and the response rewrite reuse it.
+  // both the recorder and the response rewrite reuse it. An exhausted account
+  // balance (code 14018 / "额度已用尽") is NOT a per-model frequency limit, so
+  // skip recording it — only pass the error through unchanged.
   if (isChat && upstream.status === 429) {
     const text = await upstream.text()
     if (deps.signal?.aborted) return
     const ct = upstream.headers.get("content-type")
     const normalized = isJsonContentType(ct) ? normalizeUpstreamError(429, ct, text) : null
-    if (chatModel) {
+    if (chatModel && !isQuotaExhausted(text)) {
       try {
-        deps.rateLimitStore?.record(site, chatModel, {
+        deps.rateLimitStore?.record(site, auth.id, chatModel, {
           message: extractErrorMessage(normalized, text),
           retryAfter: upstream.headers.get("retry-after"),
           at: Date.now(),

@@ -7,6 +7,7 @@ export interface QuotaClient {
   login?(input: { site: Site }): Promise<unknown>
   checkinClaim?(input: { site: Site }): Promise<unknown>
   switchAccount?(input: { site: Site; id: string }): Promise<unknown>
+  removeAccount?(input: { site: Site; id: string }): Promise<unknown>
 }
 
 /** Injectable clock/timers so the backoff state machine can be tested deterministically. */
@@ -28,6 +29,7 @@ export interface QuotaStore {
   login(site: Site): Promise<boolean>
   claimCheckin(site: Site): Promise<{ ok: boolean; credit: number; error: string | null }>
   switchAccount(site: Site, id: string): Promise<{ ok: boolean; error: string | null }>
+  removeAccount(site: Site, id: string): Promise<{ ok: boolean; error: string | null }>
   start(): () => void
   setRefreshMs(ms: number): void
 }
@@ -315,6 +317,27 @@ export function createQuotaStore(
           // `current` is the fallback source for failed reads; clearing it (and
           // suppressing fallback for this site) stops an old-account snapshot
           // from being resurrected when the post-switch read fails.
+          delete bySite[site]
+          const empty = normalizeQuota(null, { now: now() })
+          current = { ...empty, site }
+          suppressedSite = site
+          await refresh({ force: true, site })
+          suppressedSite = null
+        }
+        return { ok, error: result?.error ?? null }
+      } catch (error) {
+        return { ok: false, error: String((error as Error)?.message ?? error) }
+      }
+    },
+    async removeAccount(site, id) {
+      const fn = client().removeAccount
+      if (!fn) return { ok: false, error: "删除账号不可用" }
+      try {
+        const result = (await fn({ site, id })) as { ok?: boolean; error?: string | null } | null
+        const ok = result?.ok === true
+        if (ok) {
+          // The removed account's numbers must not linger under the current
+          // site snapshot; force a fresh read to rebuild the account list.
           delete bySite[site]
           const empty = normalizeQuota(null, { now: now() })
           current = { ...empty, site }

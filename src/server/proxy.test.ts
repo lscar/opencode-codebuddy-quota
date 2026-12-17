@@ -392,6 +392,52 @@ describe("handleRequest", () => {
     expect(res.headers["retry-after"]).toBe("3600")
   })
 
+  it("records a normal 429 against the active account, but passes a quota-exhaustion 429 through without recording", async () => {
+    const recorded: Array<{ site: string; accountId: string; model: string }> = []
+    const rateLimitStore = {
+      record(site: string, accountId: string, model: string) { recorded.push({ site, accountId, model }) },
+      list: () => [],
+      clear: () => {},
+    }
+    // Plain JSON chat request so `chatModel` is parsed from the body.
+    const readBody = async () => JSON.stringify({ model: "m", messages: [] })
+
+    const normal = JSON.stringify({ code: 6004, msg: "usage exceeds frequency limit" })
+    const fetchNormal = (async () =>
+      new Response(normal, { status: 429, headers: { "content-type": "application/json" } })
+    ) as unknown as typeof fetch
+    const resNormal = resDouble()
+    await handleRequest({ url: "/cn/v2/chat/completions", method: "POST" }, resNormal, {
+      store: storeWith("cn"), fetchImpl: fetchNormal, readBody, rateLimitStore,
+    })
+    expect(resNormal.statusCode).toBe(429)
+    expect(recorded).toEqual([{ site: "cn", accountId: "cn:u1", model: "m" }])
+
+    // The exact user-observed exhausted-balance payload: 429, but NOT a model
+    // frequency limit. Must pass through unchanged and add no rate-limit entry.
+    const exhausted = JSON.stringify({
+      error: {
+        data: {
+          code: 14018,
+          msg: "额度已用尽，请访问以下链接，购买加量包以获取更多额度：https://www.codebuddy.cn/profile/usage ",
+          requestId: "43e89dade2ed0f204c0a041f749dfc68",
+        },
+      },
+    })
+    const fetchExhausted = (async () =>
+      new Response(exhausted, { status: 429, headers: { "content-type": "application/json" } })
+    ) as unknown as typeof fetch
+    const resExhausted = resDouble()
+    await handleRequest({ url: "/cn/v2/chat/completions", method: "POST" }, resExhausted, {
+      store: storeWith("cn"), fetchImpl: fetchExhausted, readBody, rateLimitStore,
+    })
+    expect(resExhausted.statusCode).toBe(429)
+    // Body is an already-openai-shaped error, so it passes through verbatim.
+    expect(resExhausted.chunks.join("")).toBe(exhausted)
+    // No new record for the quota-exhaustion case.
+    expect(recorded).toEqual([{ site: "cn", accountId: "cn:u1", model: "m" }])
+  })
+
   it("drops content-encoding from a normalized error while keeping retry-after", async () => {
     const payload = JSON.stringify({ code: 6004, msg: "usage exceeds frequency limit" })
     const fetchImpl = (async () =>

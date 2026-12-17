@@ -82,15 +82,16 @@ describe("normalizeQuota", () => {
   it("reads rateLimits, dropping malformed entries", () => {
     const v = q({
       rateLimits: [
-        { site: "intl", model: "deepseek-v4-pro", message: "rate limited", unlockAt: 123 },
+        { site: "intl", accountId: "intl:u1", model: "deepseek-v4-pro", message: "rate limited", unlockAt: 123 },
         { site: "elsewhere", model: "x", message: "x", unlockAt: null },
         { site: "cn", model: "missing-message", unlockAt: 1 },
         { site: "cn", model: "ok", message: "ok", unlockAt: null },
       ],
     })
     expect(v.rateLimits).toEqual([
-      { site: "intl", model: "deepseek-v4-pro", message: "rate limited", unlockAt: 123 },
-      { site: "cn", model: "ok", message: "ok", unlockAt: null },
+      { site: "intl", accountId: "intl:u1", model: "deepseek-v4-pro", message: "rate limited", unlockAt: 123 },
+      // Entries without accountId (older server) fall back to the site value.
+      { site: "cn", accountId: "cn", model: "ok", message: "ok", unlockAt: null },
     ])
   })
 
@@ -99,14 +100,14 @@ describe("normalizeQuota", () => {
   })
 
   it("keeps rateLimits on the ok:false early return", () => {
-    const rateLimits = [{ site: "cn" as const, model: "m", message: "limited", unlockAt: 999 }]
+    const rateLimits = [{ site: "cn" as const, accountId: "cn:u1", model: "m", message: "limited", unlockAt: 999 }]
     const v = normalizeQuota({ ok: false, rateLimits, error: "no key" }, { now: 0 })
     expect(v.status).toBe("error")
     expect(v.rateLimits).toEqual(rateLimits)
   })
 
   it("keeps rateLimits on the unusable-numbers early return", () => {
-    const rateLimits = [{ site: "cn" as const, model: "m", message: "limited", unlockAt: 999 }]
+    const rateLimits = [{ site: "cn" as const, accountId: "cn:u1", model: "m", message: "limited", unlockAt: 999 }]
     const v = q({ total: 0, rateLimits })
     expect(v.status).toBe("error")
     expect(v.rateLimits).toEqual(rateLimits)

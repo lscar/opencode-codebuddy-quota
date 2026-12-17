@@ -22,9 +22,11 @@ export interface SiteInfo {
   activeId: string | null
 }
 
-/** A rate-limit notice sent to the GUI: one per (site, model). */
+/** A rate-limit notice sent to the GUI: one per (account, model). */
 export interface RateLimitInfo {
   site: Site
+  /** Account this limit belongs to; kept alongside `site` for the wire contract. */
+  accountId: string
   model: string
   message: string
   /** Epoch ms when the limit lifts, or null when unknown (cleared on success). */

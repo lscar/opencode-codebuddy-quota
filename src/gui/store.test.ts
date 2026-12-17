@@ -301,6 +301,41 @@ describe("quota store account + checkin actions", () => {
     expect(switched).toBe("cn:u2")
   })
 
+  it("removeAccount forwards to the RPC and refreshes on success", async () => {
+    let removed = ""
+    let reads = 0
+    const c = {
+      read: async () => { reads += 1; return okWithClaim },
+      removeAccount: async (i: { site: string; id: string }) => { removed = i.id; return { ok: true, error: null } },
+    }
+    const store = createQuotaStore(() => c)
+    const result = await store.removeAccount("cn", "cn:u2")
+    expect(result.ok).toBe(true)
+    expect(removed).toBe("cn:u2")
+    // A success rebuilds the account list via a forced read.
+    expect(reads).toBeGreaterThan(0)
+  })
+
+  it("removeAccount does not refresh when the RPC fails", async () => {
+    let reads = 0
+    const c = {
+      read: async () => { reads += 1; return okWithClaim },
+      removeAccount: async () => ({ ok: false, error: "当前账号不可删除，请先切换到其他账号" }),
+    }
+    const store = createQuotaStore(() => c)
+    const result = await store.removeAccount("cn", "cn:u2")
+    expect(result.ok).toBe(false)
+    expect(result.error).toContain("不可删除")
+    expect(reads).toBe(0)
+  })
+
+  it("removeAccount reports when the client has no RPC", async () => {
+    const store = createQuotaStore(() => ({ read: async () => okWithClaim }))
+    const result = await store.removeAccount("cn", "cn:u2")
+    expect(result.ok).toBe(false)
+    expect(result.error).toBe("删除账号不可用")
+  })
+
   it("switchAccount drops the old account's snapshot before refreshing", async () => {
     let reads = 0
     const old = { ...okBody, remaining: 111, checkin: { site: "cn", active: true, checkedInToday: true, pending: false, credit: 150, fetchedAt: null, stale: false, error: null } }

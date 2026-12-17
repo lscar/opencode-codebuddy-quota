@@ -62,22 +62,34 @@ describe("rate-limit store", () => {
     return createRateLimitStore({ path: "fake.json", readFile, writeFile, now: () => 1000 })
   }
 
-  it("records and lists per (site, model), keeping different models separate", () => {
+  it("records and lists per (account, model), keeping different models separate", () => {
     const store = mk()
-    store.record("intl", "deepseek-v4-pro", { message: "m1", retryAfter: "120", at: 1000 })
-    store.record("intl", "kimi-k3", { message: "m2", retryAfter: null, at: 1000 })
-    const list = store.list("intl")
+    store.record("intl", "acct", "deepseek-v4-pro", { message: "m1", retryAfter: "120", at: 1000 })
+    store.record("intl", "acct", "kimi-k3", { message: "m2", retryAfter: null, at: 1000 })
+    const list = store.list("intl", "acct")
     expect(list.length).toBe(2)
-    expect(store.list("cn")).toEqual([])
+    expect(store.list("cn", "acct")).toEqual([])
     expect(list.find((e) => e.model === "deepseek-v4-pro")?.message).toBe("m1")
   })
 
-  it("overwrites the same (site, model)", () => {
+  it("isolates the same (site, model) between two accounts", () => {
     const store = mk()
-    store.record("intl", "m", { message: "old", retryAfter: null, at: 1000 })
-    store.record("intl", "m", { message: "new", retryAfter: null, at: 1000 })
-    expect(store.list("intl").length).toBe(1)
-    expect(store.list("intl")[0].message).toBe("new")
+    store.record("intl", "acctA", "m", { message: "A-limited", retryAfter: null, at: 1000 })
+    // Account B must not see A's limit for the same site and model.
+    expect(store.list("intl", "acctB")).toEqual([])
+    expect(store.list("intl", "acctA")[0].message).toBe("A-limited")
+    // Recording B's own limit does not overwrite A's.
+    store.record("intl", "acctB", "m", { message: "B-limited", retryAfter: null, at: 1000 })
+    expect(store.list("intl", "acctA")[0].message).toBe("A-limited")
+    expect(store.list("intl", "acctB")[0].message).toBe("B-limited")
+  })
+
+  it("overwrites the same (account, model)", () => {
+    const store = mk()
+    store.record("intl", "acct", "m", { message: "old", retryAfter: null, at: 1000 })
+    store.record("intl", "acct", "m", { message: "new", retryAfter: null, at: 1000 })
+    expect(store.list("intl", "acct").length).toBe(1)
+    expect(store.list("intl", "acct")[0].message).toBe("new")
   })
 
   it("filters expired entries but keeps unlockAt=null", () => {
@@ -90,13 +102,13 @@ describe("rate-limit store", () => {
       now: () => t,
     })
     // unlockAt = now-at-record (1000) + 1s = 2000; advance past it to expire.
-    store.record("intl", "expired", { message: "x", retryAfter: "1", at: 1000 })
-    store.record("intl", "unknown", { message: "y", retryAfter: null, at: 1000 })
-    const before = store.list("intl").map((e) => e.model)
+    store.record("intl", "acct", "expired", { message: "x", retryAfter: "1", at: 1000 })
+    store.record("intl", "acct", "unknown", { message: "y", retryAfter: null, at: 1000 })
+    const before = store.list("intl", "acct").map((e) => e.model)
     expect(before).toContain("expired")
     expect(before).toContain("unknown")
     t = 3000
-    const after = store.list("intl").map((e) => e.model)
+    const after = store.list("intl", "acct").map((e) => e.model)
     expect(after).not.toContain("expired")
     expect(after).toContain("unknown")
   })
@@ -104,17 +116,26 @@ describe("rate-limit store", () => {
   it("survives a simulated restart (new instance reads the same file)", () => {
     let file = "{}"
     const deps = { path: "fake.json", readFile: () => file, writeFile: (_p: string, s: string) => { file = s }, now: () => 1000 }
-    createRateLimitStore(deps).record("cn", "hy4", { message: "persist", retryAfter: null, at: 1000 })
+    createRateLimitStore(deps).record("cn", "acct", "hy4", { message: "persist", retryAfter: null, at: 1000 })
     const after = createRateLimitStore(deps)
-    expect(after.list("cn").find((e) => e.model === "hy4")?.message).toBe("persist")
+    expect(after.list("cn", "acct").find((e) => e.model === "hy4")?.message).toBe("persist")
   })
 
-  it("clears one (site, model) and keeps others", () => {
+  it("clears one (account, model) and keeps others", () => {
     const store = mk()
-    store.record("intl", "a", { message: "a", retryAfter: null, at: 1000 })
-    store.record("intl", "b", { message: "b", retryAfter: null, at: 1000 })
-    store.clear("intl", "a")
-    expect(store.list("intl").map((e) => e.model)).toEqual(["b"])
+    store.record("intl", "acct", "a", { message: "a", retryAfter: null, at: 1000 })
+    store.record("intl", "acct", "b", { message: "b", retryAfter: null, at: 1000 })
+    store.clear("intl", "acct", "a")
+    expect(store.list("intl", "acct").map((e) => e.model)).toEqual(["b"])
+  })
+
+  it("clearing one account does not affect the other account's same-model limit", () => {
+    const store = mk()
+    store.record("cn", "acctA", "m", { message: "A", retryAfter: null, at: 1000 })
+    store.record("cn", "acctB", "m", { message: "B", retryAfter: null, at: 1000 })
+    store.clear("cn", "acctA", "m")
+    expect(store.list("cn", "acctA")).toEqual([])
+    expect(store.list("cn", "acctB")[0].message).toBe("B")
   })
 
   it("does not throw when writeFile fails", () => {
@@ -124,7 +145,7 @@ describe("rate-limit store", () => {
       writeFile: () => { throw new Error("disk full") },
       now: () => 1000,
     })
-    expect(() => store.record("cn", "m", { message: "x", retryAfter: null, at: 1000 })).not.toThrow()
+    expect(() => store.record("cn", "acct", "m", { message: "x", retryAfter: null, at: 1000 })).not.toThrow()
   })
 
   it("stores entries under ratelimit in the combined file and keeps settings/auth", () => {
@@ -133,12 +154,13 @@ describe("rate-limit store", () => {
       const file = join(dir, "codebuddy-quota.json")
       writeFileSync(file, JSON.stringify({ refresh_minutes: 15, auth: { selected: "cn" } }))
       const store = createRateLimitStore({ dir, now: () => 1000 })
-      store.record("intl", "m", { message: "busy", retryAfter: "120", at: 1000 })
+      store.record("intl", "acct", "m", { message: "busy", retryAfter: "120", at: 1000 })
       const parsed = JSON.parse(readFileSync(file, "utf8"))
       expect(parsed.refresh_minutes).toBe(15)
       expect(parsed.auth).toEqual({ selected: "cn" })
       expect(parsed.ratelimit.entries).toHaveLength(1)
-      expect(store.list("intl")[0].message).toBe("busy")
+      expect(parsed.ratelimit.entries[0].accountId).toBe("acct")
+      expect(store.list("intl", "acct")[0].message).toBe("busy")
     } finally {
       rmSync(dir, { recursive: true, force: true })
     }
@@ -147,7 +169,11 @@ describe("rate-limit store", () => {
   it("reads the ratelimit section from a combined file", () => {
     const raw = JSON.stringify({ ratelimit: { entries: [{ site: "cn", model: "m", message: "x", retryAfter: null, at: 1, unlockAt: null }] } })
     const store = createRateLimitStore({ path: "x.json", readFile: () => raw, now: () => 1000 })
-    expect(store.list("cn").map((e) => e.model)).toEqual(["m"])
+    // Legacy entries without accountId are given a site-derived placeholder, so
+    // they surface only for the account id that equals the site ("cn") — never
+    // for a real account — avoiding a stale limit shown on an unrelated account.
+    expect(store.list("cn", "cn").map((e) => e.model)).toEqual(["m"])
+    expect(store.list("cn", "acct")).toEqual([])
   })
 
   it("migrates a legacy ratelimit file and removes it after writing", () => {
@@ -158,8 +184,8 @@ describe("rate-limit store", () => {
       writeFileSync(file, JSON.stringify({ refresh_minutes: 15 }))
       writeFileSync(legacy, JSON.stringify({ entries: [{ site: "cn", model: "m", message: "legacy", retryAfter: null, at: 1, unlockAt: null }] }))
       const store = createRateLimitStore({ dir, now: () => 1000 })
-      expect(store.list("cn")[0].message).toBe("legacy")
-      store.record("cn", "m2", { message: "new", retryAfter: null, at: 1000 })
+      expect(store.list("cn", "cn")[0].message).toBe("legacy")
+      store.record("cn", "acct", "m2", { message: "new", retryAfter: null, at: 1000 })
       expect(existsSync(legacy)).toBe(false)
       const parsed = JSON.parse(readFileSync(file, "utf8"))
       expect(parsed.ratelimit.entries).toHaveLength(2)
@@ -174,8 +200,8 @@ describe("rate-limit store", () => {
       const file = join(dir, "codebuddy-quota.json")
       writeFileSync(file, "{ bad")
       const store = createRateLimitStore({ dir, now: () => 1000 })
-      expect(store.list("cn")).toEqual([])
-      expect(() => store.record("cn", "m", { message: "x", retryAfter: null, at: 1000 })).not.toThrow()
+      expect(store.list("cn", "acct")).toEqual([])
+      expect(() => store.record("cn", "acct", "m", { message: "x", retryAfter: null, at: 1000 })).not.toThrow()
       expect(readFileSync(file, "utf8")).toBe("{ bad")
     } finally {
       rmSync(dir, { recursive: true, force: true })

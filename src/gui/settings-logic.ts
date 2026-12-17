@@ -65,6 +65,26 @@ export function applyWriteResult(
   }
 }
 
+/**
+ * Actions offered for an account in the settings "manage accounts" flow. The
+ * backend refuses to delete the active account, so an active account gets an
+ * explanatory entry instead of a working `remove` action — the feature stays
+ * visible and the reason is shown, without ever sending a doomed delete RPC.
+ */
+export function accountActionOptions(isActive: boolean): Array<{ title: string; value: string; description?: string }> {
+  const base = [
+    { title: "重命名", value: "rename" },
+    { title: "清除别名", value: "clear" },
+  ]
+  if (isActive) {
+    return [
+      ...base,
+      { title: "删除账号（当前账号不可删）", value: "remove-disabled", description: "请先切换到其他账号再删除" },
+    ]
+  }
+  return [...base, { title: "删除账号", value: "remove" }]
+}
+
 /** The refresh-interval choices offered in the select. */
 export const intervalOptions = (): Array<{ value: string; label: string }> =>
   ["5", "10", "15", "20", "30"].map((value) => ({ value, label: `${value} 分钟` }))

@@ -92,11 +92,12 @@ export const CodebuddyQuota = Rpc.define({
               type: "object",
               properties: {
                 site: siteEnum,
+                accountId: { type: "string" },
                 model: { type: "string" },
                 message: { type: "string" },
                 unlockAt: nullableNumber,
               },
-              required: ["site", "model", "message", "unlockAt"],
+              required: ["site", "accountId", "model", "message", "unlockAt"],
               additionalProperties: false,
             },
           },

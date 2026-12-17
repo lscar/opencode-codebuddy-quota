@@ -69,6 +69,13 @@ export default Plugin.define({
               onLogin={(site) => store.login(site)}
               onClaimCheckin={(s) => store.claimCheckin(s)}
               onSwitchAccount={(s, id) => store.switchAccount(s, id)}
+              onRemoveAccount={(s, id) => store.removeAccount(s, id)}
+              confirmRemove={(label) => ctx.dialogs.confirm({
+                title: "删除账号",
+                description: `确定删除「${label}」？此操作不可撤销。`,
+                confirm: "删除",
+                danger: true,
+              })}
               close={dialog.close}
             />
           )

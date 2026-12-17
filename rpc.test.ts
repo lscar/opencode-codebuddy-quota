@@ -53,8 +53,8 @@ describe("CodebuddyQuota contract", () => {
       items: { required: string[]; properties: Record<string, unknown>; additionalProperties: boolean }
     }
     expect(rateLimits.items.additionalProperties).toBe(false)
-    expect(rateLimits.items.required).toEqual(["site", "model", "message", "unlockAt"])
-    expect(Object.keys(rateLimits.items.properties).sort()).toEqual(["message", "model", "site", "unlockAt"])
+    expect(rateLimits.items.required).toEqual(["site", "accountId", "model", "message", "unlockAt"])
+    expect(Object.keys(rateLimits.items.properties).sort()).toEqual(["accountId", "message", "model", "site", "unlockAt"])
     const sites = out.properties.sites as unknown as { items: { required: string[]; properties: Record<string, unknown> } }
     expect(sites.items.required).toEqual(["site", "available", "accounts", "activeId"])
     expect(Object.keys(sites.items.properties).sort()).toEqual(["accounts", "activeId", "available", "site"])

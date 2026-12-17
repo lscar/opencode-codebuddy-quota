@@ -106,10 +106,14 @@ export function makeRpcHandlers(deps: HandlerDeps): RpcHandlers {
       // Read the cache AFTER the refresh so a rotated token cannot leave a
       // stale "needs login" tag next to freshly returned numbers.
       const state = deps.store.all()
-      // Project to the 4-field wire shape so `additionalProperties:false` in the
-      // RPC schema stays satisfied (the store also keeps retryAfter/at internally).
-      const rateLimits: RateLimitInfo[] = (deps.rateLimitStore?.list(site) ?? []).map(
-        ({ site: s, model, message, unlockAt }) => ({ site: s, model, message, unlockAt }),
+      // List only the current account's limits: the same (site, model) can be
+      // limited for one account and fine for another. Project to the wire shape
+      // so `additionalProperties:false` in the schema stays satisfied (the store
+      // also keeps retryAfter/at internally). `site` stays on the wire for
+      // schema compatibility; `accountId` is the new ownership field.
+      const activeId = state.activeId[site] ?? ""
+      const rateLimits: RateLimitInfo[] = (deps.rateLimitStore?.list(site, activeId) ?? []).map(
+        ({ site: s, accountId, model, message, unlockAt }) => ({ site: s, accountId, model, message, unlockAt }),
       )
       // A check-in failure must never take down the quota read. The source's
       // normal path does not throw, but toCheckinState or an injected fake may.

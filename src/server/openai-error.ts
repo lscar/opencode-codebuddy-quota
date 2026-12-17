@@ -21,7 +21,35 @@ function errorTypeForStatus(status: number): string {
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value)
+  return typeof value !== "object" || value === null || Array.isArray(value) ? false : true
+}
+
+/**
+ * CodeBuddy reports an exhausted account balance with code 14018 and a
+ * "额度已用尽" message. It is NOT a per-model frequency limit — recording it
+ * as one would show a false "model limited" notice. Both the raw upstream
+ * `{code,msg}` envelope and an already OpenAI-shaped `{error:{...}}` body are
+ * recognised. The numeric code is the authoritative signal; the message text
+ * is a fallback because it is the only signal present in some responses.
+ */
+export function isQuotaExhausted(body: string): boolean {
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(body)
+  } catch {
+    return false
+  }
+  if (!isRecord(parsed)) return false
+
+  // Walk the known envelope shapes: raw `{code,msg}`, the user's observed
+  // `{error:{data:{code,msg}}}`, and OpenAI-shaped `{error:{code,message}}`.
+  const errorObj = isRecord(parsed.error) ? parsed.error : null
+  const dataObj = errorObj && isRecord(errorObj.data) ? errorObj.data : null
+  const code = parsed.code ?? dataObj?.code ?? errorObj?.code
+  if (code === 14018 || code === "14018") return true
+
+  const msg = parsed.msg ?? dataObj?.msg ?? errorObj?.message
+  return typeof msg === "string" && msg.includes("额度已用尽")
 }
 
 /**

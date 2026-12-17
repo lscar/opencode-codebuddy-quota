@@ -16,6 +16,9 @@ export interface QuotaDialogProps {
   onLogin: (site: Site) => Promise<boolean>
   onClaimCheckin: (site: Site) => Promise<{ ok: boolean; credit: number; error: string | null }>
   onSwitchAccount: (site: Site, id: string) => Promise<{ ok: boolean; error: string | null }>
+  onRemoveAccount: (site: Site, id: string) => Promise<{ ok: boolean; error: string | null }>
+  /** In-app confirmation so deletion matches the settings page (native confirm is unreliable in a webview). */
+  confirmRemove: (label: string) => Promise<boolean>
   close: () => void
   /** The model selected in the composer, used to pin the current model's limit card. */
   currentModel?: string
@@ -106,6 +109,7 @@ export function QuotaDialog(props: QuotaDialogProps): JSX.Element {
   const [logging, setLogging] = createSignal<Site | null>(null)
   const [claiming, setClaiming] = createSignal(false)
   const [switching, setSwitching] = createSignal<string | null>(null)
+  const [removing, setRemoving] = createSignal<string | null>(null)
   const [actionError, setActionError] = createSignal<string | null>(null)
   // Ticks once a second so countdowns advance and expired cards disappear on time.
   const [nowMs, setNowMs] = createSignal(Date.now())
@@ -183,6 +187,23 @@ export function QuotaDialog(props: QuotaDialogProps): JSX.Element {
     }
   }
 
+  // Only non-active accounts can be removed (the backend enforces this too), so
+  // the entry is offered per account row rather than as a global action.
+  const removeAccount = async (id: string, label: string) => {
+    if (removing()) return
+    if (!await props.confirmRemove(label)) return
+    setRemoving(id)
+    setActionError(null)
+    try {
+      const result = await props.onRemoveAccount(site(), id)
+      if (!result.ok) setActionError(result.error ?? "删除账号失败，请重试")
+    } catch (error) {
+      setActionError(String((error as Error)?.message ?? error))
+    } finally {
+      setRemoving(null)
+    }
+  }
+
   const Dialog = props.ui.Dialog
   const Button = props.ui.Button
 
@@ -244,7 +265,7 @@ export function QuotaDialog(props: QuotaDialogProps): JSX.Element {
       style={{ "margin-bottom": "8px" }}
     >
       <div class="cq-rl-head">
-        {isCurrent ? `当前模型限流中 · ${r.model}` : `该站点有限流 · ${r.model}（非当前模型）`}
+        {isCurrent ? `当前模型限流中 · ${r.model}` : `该账号有限流 · ${r.model}（非当前模型）`}
       </div>
       <div class="cq-rl-countdown">{countdown(r.unlockAt, nowMs())}</div>
     </div>
@@ -267,19 +288,37 @@ export function QuotaDialog(props: QuotaDialogProps): JSX.Element {
           return (
             <div style={{ display: "flex", gap: "4px", "margin-bottom": "10px", "flex-wrap": "wrap" }}>
               {account.accounts.map((a) => (
-                <button
-                  type="button"
-                  class="cq-tag"
-                  data-active={a.id === info.activeId ? "true" : "false"}
-                  style={{
-                    "font-size": "11px", padding: "4px 7px", "border-radius": "6px", cursor: "pointer",
-                    border: "1px solid", "border-color": "color-mix(in oklab, currentColor 22%, transparent)",
-                    background: "transparent", color: "inherit", "font-family": "inherit",
-                  }}
-                  onClick={() => void switchTo(a.id)}
-                >
-                  {switching() === a.id ? "切换中…" : a.label}
-                </button>
+                <span style={{ display: "inline-flex", "align-items": "center", gap: "2px" }}>
+                  <button
+                    type="button"
+                    class="cq-tag"
+                    data-active={a.id === info.activeId ? "true" : "false"}
+                    style={{
+                      "font-size": "11px", padding: "4px 7px", "border-radius": "6px", cursor: "pointer",
+                      border: "1px solid", "border-color": "color-mix(in oklab, currentColor 22%, transparent)",
+                      background: "transparent", color: "inherit", "font-family": "inherit",
+                    }}
+                    onClick={() => void switchTo(a.id)}
+                  >
+                    {switching() === a.id ? "切换中…" : a.label}
+                  </button>
+                  {a.id !== info.activeId && (
+                    <button
+                      type="button"
+                      class="cq-remove-acct"
+                      title={`删除账号 ${a.label}`}
+                      aria-label={`删除账号 ${a.label}`}
+                      style={{
+                        "font-size": "11px", padding: "4px 6px", "border-radius": "6px", cursor: "pointer",
+                        border: "1px dashed color-mix(in oklab, currentColor 30%, transparent)",
+                        background: "transparent", color: "#ff7a7a", "font-family": "inherit",
+                      }}
+                      onClick={() => void removeAccount(a.id, a.label)}
+                    >
+                      {removing() === a.id ? "删除中…" : "×"}
+                    </button>
+                  )}
+                </span>
               ))}
               {account.canAdd && (
                 <button

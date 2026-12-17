@@ -1,7 +1,47 @@
 import { describe, expect, it } from "bun:test"
-import { normalizeUpstreamError } from "./openai-error"
+import { isQuotaExhausted, normalizeUpstreamError } from "./openai-error"
 
 const json = "application/json; charset=utf-8"
+
+describe("isQuotaExhausted", () => {
+  it("detects the user-observed {error:{data:{code:14018}}} envelope", () => {
+    const body = JSON.stringify({
+      error: {
+        data: {
+          code: 14018,
+          msg: "额度已用尽，请访问以下链接，购买加量包以获取更多额度：https://www.codebuddy.cn/profile/usage ",
+          requestId: "43e89dade2ed0f204c0a041f749dfc68",
+        },
+      },
+    })
+    expect(isQuotaExhausted(body)).toBe(true)
+  })
+
+  it("detects code 14018 as a string and at other envelope positions", () => {
+    expect(isQuotaExhausted(JSON.stringify({ code: "14018", msg: "x" }))).toBe(true)
+    expect(isQuotaExhausted(JSON.stringify({ error: { code: 14018, message: "x" } }))).toBe(true)
+  })
+
+  it("detects the 额度已用尽 message even without a code", () => {
+    expect(isQuotaExhausted(JSON.stringify({ msg: "额度已用尽" }))).toBe(true)
+    expect(isQuotaExhausted(JSON.stringify({ error: { message: "账号额度已用尽，请充值" } }))).toBe(true)
+  })
+
+  it("does not flag a normal model frequency limit (code 6004)", () => {
+    const body = JSON.stringify({
+      code: 6004,
+      msg: "usage exceeds frequency limit, reset at 2026-12-02 10:59:46 UTC+8",
+    })
+    expect(isQuotaExhausted(body)).toBe(false)
+  })
+
+  it("returns false for non-JSON, non-object, or unrelated envelopes", () => {
+    expect(isQuotaExhausted("not json")).toBe(false)
+    expect(isQuotaExhausted(JSON.stringify([1, 2]))).toBe(false)
+    expect(isQuotaExhausted(JSON.stringify(null))).toBe(false)
+    expect(isQuotaExhausted(JSON.stringify({ code: 429, msg: "Too Many Requests" }))).toBe(false)
+  })
+})
 
 describe("normalizeUpstreamError", () => {
   it("rewrites a CodeBuddy error into an OpenAI envelope keeping code and request id", () => {

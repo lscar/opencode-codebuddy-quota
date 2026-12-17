@@ -3,13 +3,13 @@ import { readFileSync, writeFileSync } from "node:fs"
 import type { RateLimitInfo, Site } from "../shared"
 import { configPath, removeLegacyFile, updateQuotaSection } from "./config"
 
-/** The full record kept on disk; the GUI only receives the 4-field RateLimitInfo. */
+/** The full record kept on disk; the GUI only receives the RateLimitInfo fields. */
 export type StoredRateLimitInfo = RateLimitInfo & { retryAfter: string | null; at: number }
 
 export interface RateLimitStore {
-  record(site: Site, model: string, input: { message: string; retryAfter: string | null; at: number }): void
-  list(site: Site): StoredRateLimitInfo[]
-  clear(site: Site, model: string): void
+  record(site: Site, accountId: string, model: string, input: { message: string; retryAfter: string | null; at: number }): void
+  list(site: Site, accountId: string): StoredRateLimitInfo[]
+  clear(site: Site, accountId: string, model: string): void
 }
 
 export interface RateLimitStoreDeps {
@@ -29,14 +29,21 @@ function legacyPath(dir?: string): string {
 
 function filterEntries(value: unknown): StoredRateLimitInfo[] | null {
   if (!Array.isArray(value)) return null
-  return value.filter(
-    (e): e is StoredRateLimitInfo =>
-      !!e &&
-      typeof e === "object" &&
-      (e as StoredRateLimitInfo).site !== undefined &&
-      typeof (e as StoredRateLimitInfo).model === "string" &&
-      typeof (e as StoredRateLimitInfo).message === "string",
-  )
+  return value
+    .filter(
+      (e): e is StoredRateLimitInfo =>
+        !!e &&
+        typeof e === "object" &&
+        (e as StoredRateLimitInfo).site !== undefined &&
+        typeof (e as StoredRateLimitInfo).model === "string" &&
+        typeof (e as StoredRateLimitInfo).message === "string",
+    )
+    // Entries written before account-scoped limits have no accountId. Give
+    // them a site-derived placeholder so the old file stays readable; such an
+    // entry will only surface for an account whose id equals the site prefix,
+    // i.e. effectively never for real accounts, so a stale limit is not shown
+    // on an unrelated account after the upgrade.
+    .map((e) => ({ ...e, accountId: typeof e.accountId === "string" ? e.accountId : e.site }))
 }
 
 const SECONDS = /(\d+)\s*(秒|s|sec|seconds)/i
@@ -141,14 +148,17 @@ export function createRateLimitStore(deps: RateLimitStoreDeps = {}): RateLimitSt
     }
   }
 
-  const matches = (e: StoredRateLimitInfo, site: Site, model: string) =>
-    e.site === site && e.model === model
+  // A limit belongs to an account, not a site: the same (site, model) can be
+  // limited for account A and fine for account B. Key by accountId+model.
+  const matches = (e: StoredRateLimitInfo, accountId: string, model: string) =>
+    e.accountId === accountId && e.model === model
 
   return {
-    record(site, model, input) {
-      const entries = load().filter((e) => !matches(e, site, model))
+    record(site, accountId, model, input) {
+      const entries = load().filter((e) => !matches(e, accountId, model))
       entries.push({
         site,
+        accountId,
         model,
         message: input.message,
         retryAfter: input.retryAfter,
@@ -157,14 +167,15 @@ export function createRateLimitStore(deps: RateLimitStoreDeps = {}): RateLimitSt
       })
       save(entries)
     },
-    list(site) {
+    list(site, accountId) {
       return load()
+        .filter((e) => e.accountId === accountId)
         .filter((e) => e.site === site)
         .filter((e) => e.unlockAt === null || e.unlockAt > now())
         .sort((a, b) => (a.unlockAt ?? Infinity) - (b.unlockAt ?? Infinity))
     },
-    clear(site, model) {
-      save(load().filter((e) => !matches(e, site, model)))
+    clear(_site, accountId, model) {
+      save(load().filter((e) => !matches(e, accountId, model)))
     },
   }
 }

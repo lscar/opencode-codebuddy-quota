@@ -124,12 +124,13 @@ describe("RPC handler assembly", () => {
     expect(out.sites.find((s) => s.site === "cn")?.available).toBe(true) // H1: not "needs login"
   })
 
-  it("exposes rate limits for the requested site, projected to the 4-field wire shape", async () => {
+  it("exposes rate limits for the current account, projected to the wire shape", async () => {
     const rateLimitStore: RateLimitStore = {
       record: () => {}, clear: () => {},
-      list: (site) => [
+      // `fakeStore()` has no active account, so rpc-handlers passes "" as the id.
+      list: (site, accountId) => [
         {
-          site, model: "deepseek-v4-pro", message: "rate limited", unlockAt: 123,
+          site, accountId, model: "deepseek-v4-pro", message: "rate limited", unlockAt: 123,
           retryAfter: "120", at: 1,
         },
       ],
@@ -139,9 +140,9 @@ describe("RPC handler assembly", () => {
     })
     const out = await handlers.read({ site: "intl" }, { signal: new AbortController().signal })
     expect(out.rateLimits).toEqual([
-      { site: "intl", model: "deepseek-v4-pro", message: "rate limited", unlockAt: 123 },
+      { site: "intl", accountId: "", model: "deepseek-v4-pro", message: "rate limited", unlockAt: 123 },
     ])
-    expect(Object.keys(out.rateLimits[0]).sort()).toEqual(["message", "model", "site", "unlockAt"])
+    expect(Object.keys(out.rateLimits[0]).sort()).toEqual(["accountId", "message", "model", "site", "unlockAt"])
   })
 
   it("returns an empty rateLimits array when no store is injected", async () => {

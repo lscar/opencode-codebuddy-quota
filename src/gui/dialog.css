@@ -29,6 +29,15 @@
 .cq-tag:active { transform: scale(.97); }
 @keyframes cq-sheen { from { transform: translateX(-120%); } to { transform: translateX(120%); } }
 
+/* Per-account delete affordance next to a non-active account tag. */
+.cq-remove-acct {
+  transition: background 180ms ease, border-color 180ms ease;
+}
+.cq-remove-acct:hover {
+  background: color-mix(in oklab, #ff7a7a 18%, transparent);
+  border-color: color-mix(in oklab, #ff7a7a 55%, currentColor);
+}
+
 /* Freshness dot — gentle halo. */
 .cq-dot {
   box-shadow: 0 0 0 3px color-mix(in oklab, currentColor 14%, transparent);

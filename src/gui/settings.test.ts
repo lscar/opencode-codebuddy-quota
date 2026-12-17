@@ -1,7 +1,7 @@
 import { describe, expect, it } from "bun:test"
 import { readFileSync } from "node:fs"
 import { join } from "node:path"
-import { allowedProviders, applyWriteResult, accountsForSite, accountSummary, intervalOptions, makeConfigQueue, OFFICIAL_PROVIDERS, parseInterval, toChineseError, toSearchOptions } from "./settings-logic"
+import { accountActionOptions, allowedProviders, applyWriteResult, accountsForSite, accountSummary, intervalOptions, makeConfigQueue, OFFICIAL_PROVIDERS, parseInterval, toChineseError, toSearchOptions } from "./settings-logic"
 import type { SiteInfo } from "../shared"
 
 describe("intervalOptions", () => {
@@ -158,6 +158,25 @@ describe("applyWriteResult", () => {
       .toEqual({ refreshMinutes: 20, overwrite: false })
     expect(applyWriteResult(current, { ok: false, overwrite_config: true }, { overwrite_config: true }))
       .toEqual({ refreshMinutes: 10, overwrite: true })
+  })
+})
+
+describe("accountActionOptions", () => {
+  it("offers a working remove action for a non-active account", () => {
+    expect(accountActionOptions(false)).toEqual([
+      { title: "重命名", value: "rename" },
+      { title: "清除别名", value: "clear" },
+      { title: "删除账号", value: "remove" },
+    ])
+  })
+
+  it("shows a visible, non-executing hint for the active account", () => {
+    const options = accountActionOptions(true)
+    const remove = options.find((o) => o.value.startsWith("remove"))
+    expect(remove?.title).toBe("删除账号（当前账号不可删）")
+    expect(remove?.description).toContain("请先切换")
+    // It must never expose the executable "remove" value for the active account.
+    expect(options.some((o) => o.value === "remove")).toBe(false)
   })
 })
 

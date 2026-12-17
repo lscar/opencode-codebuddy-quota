@@ -49,12 +49,12 @@ const resDouble = (): ResDouble => {
 const req = (): ProxyRequest => ({ url: "/intl/v2/chat/completions", method: "POST" })
 
 function fakeRateStore() {
-  const recorded: Array<{ site: string; model: string; input: { message: string; retryAfter: string | null; at: number } }> = []
-  const cleared: Array<{ site: string; model: string }> = []
+  const recorded: Array<{ site: string; accountId: string; model: string; input: { message: string; retryAfter: string | null; at: number } }> = []
+  const cleared: Array<{ site: string; accountId: string; model: string }> = []
   const store: RateLimitStore = {
-    record: (site, model, input) => { recorded.push({ site, model, input }) },
+    record: (site, accountId, model, input) => { recorded.push({ site, accountId, model, input }) },
     list: () => [],
-    clear: (site, model) => { cleared.push({ site, model }) },
+    clear: (site, accountId, model) => { cleared.push({ site, accountId, model }) },
   }
   return { store, recorded, cleared }
 }
@@ -75,6 +75,7 @@ describe("proxy rate-limit hook", () => {
     })
     expect(rl.recorded.length).toBe(1)
     expect(rl.recorded[0].site).toBe("intl")
+    expect(rl.recorded[0].accountId).toBe("intl:u1")
     expect(rl.recorded[0].model).toBe("deepseek-v4-pro")
     expect(rl.recorded[0].input.message).toBe("rate limited")
     expect(rl.recorded[0].input.retryAfter).toBe("120")
@@ -135,7 +136,7 @@ describe("proxy rate-limit hook", () => {
       readBody: async () => JSON.stringify({ model: "kimi-k3", messages: [], stream: true }),
       rateLimitStore: rl.store,
     })
-    expect(rl.cleared).toEqual([{ site: "intl", model: "kimi-k3" }])
+    expect(rl.cleared).toEqual([{ site: "intl", accountId: "intl:u1", model: "kimi-k3" }])
   })
 
   it("works without a rate-limit store", async () => {

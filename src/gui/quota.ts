@@ -104,6 +104,9 @@ function readRateLimits(value: unknown): RateLimitInfo[] {
     if (r.unlockAt !== null && (typeof r.unlockAt !== "number" || !Number.isFinite(r.unlockAt))) continue
     out.push({
       site: r.site,
+      // accountId is required on the wire; fall back to site only for an older
+      // server so the notice still renders instead of being dropped entirely.
+      accountId: typeof r.accountId === "string" ? r.accountId : r.site,
       model: r.model,
       message: r.message,
       unlockAt: r.unlockAt as number | null,

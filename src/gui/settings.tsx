@@ -5,7 +5,7 @@ import { SettingsPage } from "@opencode/plugin/gui"
 import type { SetupContext } from "@opencode/plugin/gui"
 import { CodebuddyQuota } from "../../rpc"
 import type { SiteInfo } from "../shared"
-import { accountsForSite, accountSummary, allowedProviders, applyWriteResult, intervalOptions, makeConfigQueue, parseInterval, toChineseError, toSearchOptions, type SearchOption } from "./settings-logic"
+import { accountActionOptions, accountsForSite, accountSummary, allowedProviders, applyWriteResult, intervalOptions, makeConfigQueue, parseInterval, toChineseError, toSearchOptions, type SearchOption } from "./settings-logic"
 
 type Ctx = SetupContext<unknown>
 type Store = { setRefreshMs(ms: number): void }
@@ -170,13 +170,9 @@ export function registerSettings(ctx: Ctx, store: Store): void {
     })
     if (!picked) return
     const isActive = sites().find((s) => s.site === picked.site)?.activeId === picked.id
-    const options = [
-      { title: "重命名", value: "rename" },
-      { title: "清除别名", value: "clear" },
-      ...(isActive ? [] : [{ title: "删除账号", value: "remove" }]),
-    ]
+    const options = accountActionOptions(isActive)
     const action = await ctx.dialogs.select({ title: `${picked.label} · 操作`, options })
-    if (!action) return
+    if (!action || action === "remove-disabled") return
     if (action === "remove") {
       const ok = await ctx.dialogs.confirm({
         title: "删除账号", description: `确定删除「${picked.label}」？此操作不可撤销。`,
