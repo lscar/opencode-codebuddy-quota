@@ -1,0 +1,23 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256" role="img" aria-label="CodeBuddy Quota icon">
+  <!-- OpenCode × WorkBuddy fusion: OpenCode square-corner O filled with WorkBuddy green gradient,
+       WorkBuddy twin eyes, light inset so black eyes stay visible on any background. Transparent background. -->
+  <defs>
+    <linearGradient id="wbGreen" x1="0" y1="0" x2="1" y2="1">
+      <stop stop-color="#0EC8A9"/>
+      <stop offset="1" stop-color="#01C886"/>
+    </linearGradient>
+  </defs>
+  <g transform="translate(28,8) scale(0.833)">
+    <!-- light inset inside the O counter, keeps black eyes legible on dark backgrounds -->
+    <path d="M180 60H60V240H180V60Z" fill="#dff7f0"/>
+    <!-- OpenCode square-corner O outline (frame with counter cut out) -->
+    <path d="M240 300H0V0H240V300ZM180 60H60V240H180V60Z" fill="url(#wbGreen)" fill-rule="evenodd"/>
+    <!-- darker lower half of the counter = "charge level" hint -->
+    <path d="M180 240H60V120H180V240Z" fill="url(#wbGreen)" opacity=".30"/>
+  </g>
+  <!-- WorkBuddy twin slanted eyes -->
+  <g transform="translate(70,44) scale(0.72)" fill="#111">
+    <rect x="60.11" y="101.84" width="13.03" height="27.06" rx="6.51" transform="rotate(-30 60.11 101.84)"/>
+    <rect x="95.27" y="81.54" width="13.03" height="27.06" rx="6.51" transform="rotate(-30 95.27 81.54)"/>
+  </g>
+</svg>

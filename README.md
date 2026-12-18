@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="assets/codebuddy-quota.png" alt="CodeBuddy Quota 项目图标" width="128">
+</p>
+
 # opencode-codebuddy-quota
 
 OpenCode 插件：在状态栏显示 CodeBuddy 额度胶囊，并把 CodeBuddy 的模型接入模型选择器。
@@ -56,7 +60,7 @@ OpenCode 插件：在状态栏显示 CodeBuddy 额度胶囊，并把 CodeBuddy �
 - `excluded_models`：硬排除的模型 id（含虚拟路由档位与别名）。
 - `overwrite_config`：默认 `false`；设为 `true` 后，文件里的 `plugin_version` 落后于插件版本时，插件会整体覆盖该文件。覆盖前会把旧文件备份为 `.bak`（单份，每次覆盖都会被最新一次覆盖），版本比较只按 `x.y.z` 数字段，忽略预发布与构建元数据（如 `-rc.1`、`+build`）。
 - `plugin_version`：由插件写入的标记，记录该文件是按哪个插件版本生成的，用户无需编辑。
-- `package_version`：写入 provider 的 `@ai-sdk/openai-compatible` 版本。
+- `package_version`：写入 provider 的 `@ai-sdk/openai-compatible` 版本，取插件测试通过的版本（默认值见 `config.default.json`），会随上游 npm 包更新；由插件维护，用户无需手动填写。
 - `auto_checkin`：默认 `true`；启动时自动签到开关。关闭后只在弹窗里手动领取，启动不再检查。
 - `refresh_minutes`：后台拉取额度的间隔，1–30 分钟，默认 10。
 
