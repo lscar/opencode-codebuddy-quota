@@ -3,15 +3,13 @@
     "target": "ES2022",
     "module": "ESNext",
     "moduleResolution": "bundler",
-    "jsx": "preserve",
-    "jsxImportSource": "solid-js",
     "strict": true,
     "noUnusedLocals": true,
     "noUnusedParameters": true,
     "forceConsistentCasingInFileNames": true,
     "noEmit": true,
     "skipLibCheck": true,
-    "types": ["bun", "vite/client"]
+    "types": ["bun"]
   },
-  "include": ["src", "server.ts", "server.test.ts", "rpc.ts", "rpc.test.ts", "vite.config.ts"]
+  "include": ["src", "server.ts", "server.test.ts", "rpc.ts", "rpc.test.ts"]
 }

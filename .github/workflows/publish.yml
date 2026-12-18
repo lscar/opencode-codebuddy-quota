@@ -41,8 +41,5 @@ jobs:
       - name: Check (typecheck + tests)
         run: bun run check
 
-      - name: Build GUI bundle
-        run: bun run build:gui
-
       - name: Publish (OIDC trusted publishing, no token / no 2FA)
         run: npm publish --provenance --access public

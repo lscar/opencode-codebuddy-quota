@@ -5,15 +5,12 @@ import { PROXY_PORT, type Site } from "./src/shared"
 import { fetchCatalog, type CatalogModel } from "./src/server/catalog"
 import { ensureConfigFile, loadConfig, opencodeConfigPath, setModelExcluded, setModelMapping, setSettings, type QuotaConfig } from "./src/server/config"
 import { writeProvider } from "./src/server/config-writer"
-import { clearLocalEmbedderMemo, createLocalEmbedder, type LocalEmbedding } from "./src/server/embedding-local"
-import { resolveEmbeddingMode } from "./src/server/embedding-mode"
 import { setupGateway } from "./src/server/gateway-setup"
 import { ensureGateway, releaseGateway } from "./src/server/gateway-owner"
 import { registerThenGateway } from "./src/server/setup-order"
 import type { SiteAuth } from "./src/server/login"
 import { createDedupedLogger } from "./src/server/logger"
 import { buildModels } from "./src/server/model-info"
-import { warmLocalModel, type PrewarmDeps } from "./src/server/model-prewarm"
 import { createAccountAwareModelsCache, type ModelsListResponse } from "./src/server/models-endpoint"
 import { readModelsDevCatalog } from "./src/server/models-dev"
 import type { ModelsDevCatalog } from "./src/server/pricing"
@@ -108,53 +105,6 @@ export function createModelsSource(
   return source
 }
 
-/** Injected seams so the startup decision can be tested without a real build. */
-export interface StartPrewarmDeps {
-  warmLocalModel: (deps: PrewarmDeps) => Promise<LocalEmbedding>
-  createLocalEmbedder: (modelId?: string) => LocalEmbedding
-  clearLocalEmbedderMemo: () => void
-  log: (message: string) => void
-}
-
-/**
- * Decide the embedding mode from one loaded config and, in local mode, start a
- * fire-and-forget model warmup. Pure apart from the injected warmup: it never
- * blocks startup, never throws (rejections are logged and swallowed), and on
- * cloud mode touches no local-model code at all. The returned mode is what the
- * proxy must use so routing and warmup agree on the same config.
- */
-export function startPrewarm(
-  config: QuotaConfig,
-  deps: StartPrewarmDeps,
-): ReturnType<typeof resolveEmbeddingMode> {
-  const mode = resolveEmbeddingMode(config)
-  if (mode === "local") {
-    void deps
-      .warmLocalModel({
-        model: config.local_embedding_model,
-        build: async () => {
-          // Use the SAME id the cache verifier checks, so the pipeline downloads
-          // into the directory that is about to be verified.
-          const embedder = deps.createLocalEmbedder(config.local_embedding_model)
-          // Trigger the real (memoised) pipeline before handing it back.
-          await embedder.embed(["ok"])
-          return embedder
-        },
-        // Delete-and-rebuild repair must re-download: drop the memoised pipeline
-        // so the next build above starts fresh. The cold build is untouched and
-        // still populates the memo shared with proxy requests.
-        onCacheRepair: deps.clearLocalEmbedderMemo,
-        log: deps.log,
-      })
-      .catch((error) =>
-        deps.log(
-          `[codebuddy-quota] local model prewarm failed: ${String((error as Error)?.message ?? error)}`,
-        ),
-      )
-  }
-  return mode
-}
-
 export default Plugin.define({
   id: "codebuddy-quota",
   async setup(ctx) {
@@ -244,14 +194,6 @@ export default Plugin.define({
       models.invalidate(site)
       catalogBySite.delete(site)
     }
-
-    // One config read feeds both the warmup decision and proxy routing, so the
-    // two can never disagree. startPrewarm fires the warmup asynchronously and
-    // swallows its failures; it never blocks startup.
-    const config = loadConfig()
-    const embeddingMode = startPrewarm(config, {
-      warmLocalModel, createLocalEmbedder, clearLocalEmbedderMemo, log,
-    })
 
     /** Import one site's models; reused after login so a new account lands in config. */
     const importSite = async (
@@ -349,8 +291,6 @@ export default Plugin.define({
     // site's JWT on each request. The first plugin instance binds the port; a
     // reload reuses the process-wide server, so there is no dispose/setup
     // listen gap. Port conflicts are logged by the owner and stay non-fatal.
-    // The proxy's lazy fallback must target the configured id too, otherwise a
-    // request would build a different model from the one prewarm verified.
     const { registration, gw } = await registerThenGateway({
       register: () => ctx.rpc.register(CodebuddyQuota, handlers),
       setupGateway: (deps) =>
@@ -359,9 +299,7 @@ export default Plugin.define({
           releaseGateway,
           createServer: () =>
             createProxy({
-              store, log, models: (site) => models.get(site), embeddingMode,
-              rateLimitStore,
-              localEmbeddingModel: config.local_embedding_model,
+              store, log, models: (site) => models.get(site), rateLimitStore,
             }),
           ...deps,
           log,

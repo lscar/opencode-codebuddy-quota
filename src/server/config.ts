@@ -29,10 +29,6 @@ export interface QuotaConfig {
    * OpenCode would resolve unpredictably.
    */
   package_version: string
-  /** Cloud embedding model id; set to `""` to disable cloud embeddings. */
-  embedding_model: string
-  /** Local (transformers.js) embedding model id; `""` means no local model. */
-  local_embedding_model: string
   /**
    * Opt-in to receiving new shipped defaults. When true and the file's
    * `plugin_version` is behind this plugin's version, the whole file is
@@ -113,8 +109,6 @@ export const DEFAULT_CONFIG: QuotaConfig = {
   // every model with a `*` marker.
   excluded_models: ["space-bunny", "hy3", "hy3-x", "auto", "max-model"],
   package_version: DEFAULT_PACKAGE_VERSION,
-  embedding_model: "bge-m3",
-  local_embedding_model: "",
   overwrite_config: false,
   refresh_minutes: 10,
   auto_checkin: true,
@@ -338,14 +332,6 @@ function stringList(value: unknown): string[] | undefined {
   return out
 }
 
-/**
- * Unlike `stringList`, an empty string is a meaningful value here: it is how a
- * user disables one embedding backend. Only the wrong type falls back.
- */
-function optionalString(value: unknown): string | undefined {
-  return typeof value === "string" ? value : undefined
-}
-
 /** Only an integer in 1..30 is accepted; everything else keeps the default. */
 function refreshMinutes(value: unknown): number | undefined {
   return typeof value === "number" && Number.isInteger(value) && value >= 1 && value <= 30
@@ -495,9 +481,6 @@ export function loadConfig(deps: LoadConfigDeps = {}): QuotaConfig {
     models: models ? { ...DEFAULT_CONFIG.models, ...models } : DEFAULT_CONFIG.models,
     excluded_models: excluded ?? DEFAULT_CONFIG.excluded_models,
     package_version: packageVersion ?? DEFAULT_CONFIG.package_version,
-    embedding_model: optionalString(parsed.embedding_model) ?? DEFAULT_CONFIG.embedding_model,
-    local_embedding_model:
-      optionalString(parsed.local_embedding_model) ?? DEFAULT_CONFIG.local_embedding_model,
     overwrite_config: overwrite ?? DEFAULT_CONFIG.overwrite_config,
     refresh_minutes: refreshMinutes(parsed.refresh_minutes) ?? DEFAULT_CONFIG.refresh_minutes,
     auto_checkin: typeof parsed.auto_checkin === "boolean" ? parsed.auto_checkin : DEFAULT_CONFIG.auto_checkin,

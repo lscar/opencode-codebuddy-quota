@@ -1,0 +1,7 @@
+id = "codebuddy-quota"
+name = "CodeBuddy Quota"
+version = "0.1.8"
+contract = "1.21"
+description = "CodeBuddy quota battery in the session header"
+capabilities = ["server-write"]
+

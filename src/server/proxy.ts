@@ -1,6 +1,5 @@
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http"
 import type { Site } from "../shared"
-import { createLocalEmbedder, isLocalModel, routeEmbedding, type LocalEmbedding } from "./embedding-local"
 import type { RateLimitStore } from "./rate-limit-store"
 import { apiHeaders, channelHeaders } from "./headers"
 import { SITE_ENDPOINTS } from "./login"
@@ -64,43 +63,6 @@ const EMBEDDINGS_PATH = "embeddings"
 const MODELS_PATH = "models"
 const CHAT_PATH = "chat/completions"
 
-/**
- * Input limits for the in-process embedder. transformers.js runs on the same
- * event loop as every proxied chat stream, so one oversized embeddings call
- * would stall unrelated conversations. bge-m3 truncates at 8192 tokens, so
- * 20000 characters is already past everything the model reads, and 64 inputs
- * keeps one batch's compute bounded while matching the batch sizes clients use.
- */
-const MAX_EMBEDDING_INPUTS = 64
-const MAX_EMBEDDING_CHARS = 20_000
-
-/**
- * Budget for a warm local `embed` call. A cold build (~600 MB download) is not
- * timed on purpose: a fixed limit would turn a slow first download into a
- * spurious 502. This only bounds compute on an already-built pipeline.
- */
-const EMBEDDING_TIMEOUT_MS = 30_000
-
-/**
- * `routeEmbedding` only accepts ids with the local `Xenova/` prefix. When the
- * configured mode is local, the request body's `model` is an arbitrary
- * identifier and must not decide routing, so the router gets this fixed
- * internal id and the caller's id is restored on the response instead.
- */
-const INTERNAL_LOCAL_MODEL = "Xenova/bge-m3"
-
-/** Reject with `reason` after `ms`, clearing the timer when `task` settles. */
-function withTimeout<T>(task: Promise<T>, ms: number, reason: string): Promise<T> {
-  return new Promise<T>((resolve, reject) => {
-    const timer = setTimeout(() => reject(new Error(reason)), ms)
-    timer.unref?.()
-    task.then(
-      (value) => { clearTimeout(timer); resolve(value) },
-      (error: unknown) => { clearTimeout(timer); reject(error) },
-    )
-  })
-}
-
 /** The bits of an HTTP request the handler needs. */
 export interface ProxyRequest {
   url: string
@@ -147,16 +109,6 @@ export interface HandleRequestDeps {
   log?: (message: string) => void
   /** Local source for GET /v2/models; unwired in tests that don't exercise it. */
   models?: (site: Site) => Promise<ModelsListResponse>
-  /** In-process embedder for `Xenova/*` model ids; defaults to the lazy ONNX one. */
-  local?: LocalEmbedding
-  /** Configured local model id for the lazy fallback; undefined keeps the shipped default. */
-  localEmbeddingModel?: string
-  /** Factory seam so tests can observe the id without triggering a real download. */
-  createLocalEmbedder?: (modelId?: string) => LocalEmbedding
-  /** Budget for one warm local `embed` call; injectable so a test need not wait 30s. */
-  embeddingTimeoutMs?: number
-  /** Configured backend for embeddings; absent keeps the legacy body-prefix routing. */
-  embeddingMode?: "cloud" | "local"
   /** Optional best-effort recorder of model-level 429 limits. */
   rateLimitStore?: RateLimitStore
 }
@@ -166,63 +118,6 @@ function sendModelsError(res: ProxyResponse, status: number, type: string, code:
   res.setHeader("Content-Type", "application/json")
   res.status(status)
   res.end(JSON.stringify({ error: { message, type, code } }))
-}
-
-/** Pull the model id and input out of an embeddings body, or null when unusable. */
-function parseEmbeddingBody(
-  raw: string,
-): { model: string; input: string | string[] } | null {
-  try {
-    const parsed = JSON.parse(raw) as { model?: unknown; input?: unknown } | null
-    const model = parsed?.model
-    const input = parsed?.input
-    if (typeof model !== "string" || model === "") return null
-    if (typeof input === "string") return { model, input }
-    // OpenAI also allows token arrays (and arrays of them); transformers.js only
-    // takes text. A batch is all-strings or nothing: a mixed array like
-    // `["a", ["b"]]` would otherwise reach the extractor and be read as
-    // vocabulary ids, producing a silent garbage vector.
-    if (Array.isArray(input) && input.every((part) => typeof part === "string")) {
-      return { model, input }
-    }
-    return null
-  } catch {
-    return null
-  }
-}
-
-/**
- * True when the body names a local `Xenova/*` model but its `input` is not a
- * plain string or a plain array of strings.
- *
- * `parseEmbeddingBody` returns null for those shapes — it cannot tell why — so
- * the model id is read separately here. Without this, `Xenova/bge-m3` with a
- * token array would fall through to the cloud path and be forwarded, which the
- * caller has every reason not to expect.
- */
-function rawModelIsLocalButUnsupported(raw: string): boolean {
-  try {
-    const parsed = JSON.parse(raw) as { model?: unknown } | null
-    return typeof parsed?.model === "string" && isLocalModel(parsed.model)
-  } catch {
-    return false
-  }
-}
-
-/**
- * Name the reason an input set cannot be answered within the local budget, or
- * null when it is acceptable.
- */
-function oversizeEmbeddingReason(input: string | string[]): string | null {
-  const parts = Array.isArray(input) ? input : [input]
-  if (parts.length === 0) return "input must not be empty"
-  if (parts.length > MAX_EMBEDDING_INPUTS) {
-    return `input must contain at most ${MAX_EMBEDDING_INPUTS} strings`
-  }
-  if (parts.some((part) => part.length > MAX_EMBEDDING_CHARS)) {
-    return `each input must be at most ${MAX_EMBEDDING_CHARS} characters`
-  }
-  return null
 }
 
 /** Official identity the intl gateway requires as the first system message. */
@@ -349,84 +244,10 @@ export async function handleRequest(
     const parsed = JSON.parse(raw) as { model?: unknown }
     if (typeof parsed?.model === "string" && parsed.model !== "") chatModel = parsed.model
   } catch { /* not a JSON chat body */ }
-  const isEmbeddings = pathAfterV2 === EMBEDDINGS_PATH
-  // A local-mode embedding (configured, or a legacy `Xenova/*` body id) runs
-  // in-process, so it must return before the upstream fetch and before any auth
-  // is required: it costs no quota, so a logged-out gateway can still serve it.
-  // Cloud mode — including a body that names `Xenova/*` — keeps the pass-through
-  // behaviour below. An unusable local body must fail here, not silently go
-  // upstream.
-  if (isEmbeddings) {
-    const requested = parseEmbeddingBody(raw)
-    // An injected mode is authoritative; only callers that inject nothing keep
-    // the legacy body-prefix rule. The body's `model` is an identifier, never a
-    // routing signal once configuration has decided.
-    const isLocal =
-      deps.embeddingMode === "local" ||
-      (deps.embeddingMode === undefined && rawModelIsLocalButUnsupported(raw))
-    // A body we cannot parse as a text-input request is not a local request at
-    // all: `Xenova/*` with token arrays, a mixed array, or a model-less body.
-    // Answering 400 here beats forwarding a request the caller believes is local.
-    if (isLocal && requested === null) {
-      sendModelsError(
-        res, 400, "invalid_request_error", "invalid_input",
-        "input must be a string or an array of strings",
-      )
-      return
-    }
-    if (isLocal && requested) {
-      const { model, input } = requested
-      const oversize = oversizeEmbeddingReason(input)
-      if (oversize) {
-        sendModelsError(res, 400, "invalid_request_error", "invalid_input", oversize)
-        return
-      }
-      const local =
-        deps.local ??
-        (deps.createLocalEmbedder ?? createLocalEmbedder)(deps.localEmbeddingModel)
-      const budget = deps.embeddingTimeoutMs ?? EMBEDDING_TIMEOUT_MS
-      // Configured-local mode bypasses the body id when choosing the backend,
-      // but `routeEmbedding` still needs a local-prefixed id to pass its guard.
-      // The legacy path passes the body id through unchanged.
-      const routeModel = deps.embeddingMode === "local" ? INTERNAL_LOCAL_MODEL : model
-      let result: Awaited<ReturnType<typeof routeEmbedding>>
-      try {
-        result = await withTimeout(
-          routeEmbedding(routeModel, input, { local }),
-          budget,
-          `local embedding exceeded ${budget} ms`,
-        )
-      } catch (error) {
-        deps.log?.(`local embedding error: ${String((error as Error)?.message ?? error)}`)
-        sendModelsError(res, 502, "bad_gateway", "embedding_failed", "failed to compute the embedding locally")
-        return
-      }
-      // Defensive: `routeEmbedding` returns null only for a non-local model,
-      // which `isLocalModel` already excluded, but keeping the guard means a
-      // future non-nullable record type cannot silently forward an empty body.
-      if (result) {
-        if (result.data.some((row) => row.embedding.length !== local.dimension)) {
-          deps.log?.(`local embedding returned an incomplete vector (expected ${local.dimension} values)`)
-          sendModelsError(res, 502, "bad_gateway", "embedding_failed", "failed to compute the embedding locally")
-          return
-        }
-        // Echo the caller's id: in configured-local mode the body model is only
-        // an identifier, and the router saw the fixed internal id above. On the
-        // legacy path this is a no-op (the values are identical).
-        result.model = model
-        res.setHeader("Content-Type", "application/json")
-        res.status(200)
-        res.end(JSON.stringify(result))
-        return
-      }
-    }
-  }
-
-  // A cloud embeddings call needs an account just like a chat call, but
-  // `ensureFresh` rejects when none exists. Left uncaught that rejection became
-  // an opaque empty 500 from `createProxy`'s last-resort catch, while the local
-  // branch above answered 200 — two meanings for "logged out" on one endpoint.
-  // Emit the models branch's envelope instead so it stays uncaught for real bugs.
+  // Every /v2/embeddings call is forwarded to the cloud upstream, just like a
+  // chat call, so it needs an account. `ensureFresh` rejects when none exists;
+  // left uncaught that became an opaque empty 500 from `createProxy`'s
+  // last-resort catch. Emit the models branch's envelope instead.
   if (!deps.store.get(site)) {
     sendModelsError(res, 503, "service_unavailable", "no_account", `no account for ${site}`)
     return
@@ -609,11 +430,6 @@ export function createProxy(deps: {
   fetchImpl?: typeof fetch
   log?: (message: string) => void
   models?: (site: Site) => Promise<ModelsListResponse>
-  local?: LocalEmbedding
-  localEmbeddingModel?: string
-  createLocalEmbedder?: (modelId?: string) => LocalEmbedding
-  embeddingTimeoutMs?: number
-  embeddingMode?: "cloud" | "local"
   rateLimitStore?: RateLimitStore
   listenOptions?: ListenOptions
 }): ProxyServer {
@@ -664,11 +480,6 @@ export function createProxy(deps: {
           signal: controller.signal,
           log: deps.log,
           models: deps.models,
-          local: deps.local,
-          localEmbeddingModel: deps.localEmbeddingModel,
-          createLocalEmbedder: deps.createLocalEmbedder,
-          embeddingTimeoutMs: deps.embeddingTimeoutMs,
-          embeddingMode: deps.embeddingMode,
           rateLimitStore: deps.rateLimitStore,
         },
       ).catch(() => {

@@ -1,6 +1,6 @@
 {
   "name": "opencode-codebuddy-quota",
-  "version": "0.1.7",
+  "version": "0.1.8",
   "description": "OpenCode plugin: dual-site (CN/INTL) CodeBuddy providers with dynamic JWT and a quota capsule that switches sites",
   "type": "module",
   "license": "MIT",
@@ -11,23 +11,21 @@
     "server.ts",
     "rpc.ts",
     "src",
+    "gui",
     "config.default.json",
-    "dist",
     "!**/*.test.ts"
   ],
   "exports": {
     ".": "./server.ts",
     "./rpc": "./rpc.ts",
-    "./gui-experimental": "./dist/gui-experimental.cjs"
+    "./gui-experimental": "./gui/plugin.toml"
   },
   "scripts": {
     "typecheck": "bunx tsc --noEmit",
     "test": "bun test",
     "check": "bun run typecheck && bun test",
-    "build": "bun run build:gui",
-    "build:gui": "vite build",
     "build:server": "bun -e \"console.log('server runs straight from TypeScript; bun install is all it needs')\"",
-    "prepublishOnly": "bun run check && bun run build:gui"
+    "prepublishOnly": "bun run check"
   },
   "repository": {
     "type": "git",
@@ -36,14 +34,10 @@
   "homepage": "https://github.com/lscar/opencode-codebuddy-quota#readme",
   "bugs": "https://github.com/lscar/opencode-codebuddy-quota/issues",
   "dependencies": {
-    "@huggingface/transformers": "^4.3.2",
     "@opencode/plugin": "^2.4.4"
   },
   "devDependencies": {
     "@types/bun": "^1.4.5",
-    "solid-js": "^1.9.20",
-    "typescript": "^7.0.2",
-    "vite": "^8.4.1",
-    "vite-plugin-solid": "^2.11.17"
+    "typescript": "^7.0.2"
   }
 }

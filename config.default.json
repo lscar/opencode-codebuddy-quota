@@ -37,8 +37,6 @@
   },
   "excluded_models": ["space-bunny", "hy3", "hy3-x", "auto", "max-model"],
   "package_version": "2.0.90",
-  "embedding_model": "bge-m3",
-  "local_embedding_model": "",
   "overwrite_config": false,
   "refresh_minutes": 10,
   "auto_checkin": true

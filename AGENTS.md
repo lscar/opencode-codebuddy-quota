@@ -7,11 +7,11 @@
 
 ```bash
 bun run check      # = bunx tsc --noEmit && bun test
-bun run build:gui  # 改了 src/gui/** 才需要
 ```
 
-- 两条都绿才提交。`tsc` 覆盖 `server.ts`、`rpc.ts`、`vite.config.ts` 和整个 `src/`，
-  **不要**为了让报错消失去改 `tsconfig.json` 的 `include`。
+- 绿了才提交。`tsc` 覆盖 `server.ts`、`rpc.ts` 和整个 `src/`；
+  `gui/` 下的 CommonJS 文件不受 `tsc` 覆盖，改完用 `node --check gui/*.js` 验语法。
+  不要为了让报错消失去改 `tsconfig.json` 的 `include`。
 - 不许说"改好了/测试通过"而没真跑过。失败就贴真实输出。
 - 修 bug 先写一条能复现的失败用例，再改实现，最后让那条用例通过。
 

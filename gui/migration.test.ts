@@ -1,0 +1,271 @@
+// Tests for the migrated Psychoscript GUI (contract 1.21): pure helpers in
+// gui/dialog-helpers.js and gui/settings-logic.js, the shared store, and a
+// smoke check that the plugin registers its dialog, settings page and slot
+// with the host's own shapes.
+import { describe, expect, it } from "bun:test"
+import { createRequire } from "node:module"
+
+const require = createRequire(import.meta.url)
+// These modules live in the repo root gui/ and are plain CommonJS.
+const helpers = require("./dialog-helpers.js") as Record<string, any>
+const settingsLogic = require("./settings-logic.js") as Record<string, any>
+const storeModule = require("./store.js") as Record<string, any>
+
+describe("gui/dialog-helpers.js", () => {
+  it("normalizes a quota payload and computes usedPct/timePct/diff", () => {
+    const now = new Date(2026, 0, 1, 12, 0, 0).getTime()
+    const q = helpers.normalizeQuota({
+      ok: true, site: "cn",
+      total: 200, used: 50, remaining: 150,
+      cycleStart: "2026-01-01 00:00:00", resetAt: "2026-01-03 00:00:00",
+      fetchedAt: "2026-01-01 12:00:00",
+      sites: [{ site: "cn", available: true, accounts: [{ id: "cn:u1", label: "alice" }], activeId: "cn:u1" }],
+      rateLimits: [], checkin: null,
+    }, { now })
+    expect(q.status).toBe("ok")
+    expect(q.usedPct).toBe(25)
+    expect(q.timePct).toBe(25)
+    expect(q.diff).toBe(0)
+    expect(q.sites[0].accounts[0].label).toBe("alice")
+  })
+
+  it("keeps the previous reading as stale when the payload says ok:false", () => {
+    const fallback = { ...helpers.idleQuota("cn", null), remaining: 100, total: 200 }
+    const q = helpers.normalizeQuota({ ok: false, site: "cn", error: "network down" }, { fallback })
+    expect(q.status).toBe("stale")
+    expect(q.remaining).toBe(100)
+    expect(q.error).toBe("network down")
+  })
+
+  it("turns a missing reading into an error shell", () => {
+    const q = helpers.normalizeQuota({ ok: true, site: "intl", total: 0, used: 0, remaining: 0 }, {})
+    expect(q.status).toBe("error")
+    expect(q.site).toBe("intl")
+  })
+
+  it("formats credits and percentages with the old copy", () => {
+    expect(helpers.fmtCredits(12.5)).toBe("12.50")
+    expect(helpers.fmtCredits(null)).toBe("—")
+    expect(helpers.fmtPct(12.345)).toBe("12.35%")
+    expect(helpers.signedPp(0)).toBe("0.00 pp")
+    expect(helpers.signedPp(-1.5)).toBe("-1.50 pp")
+    expect(helpers.signedPp(2.25)).toBe("+2.25 pp")
+  })
+
+  it("computes the pace label, hint and copy from diff", () => {
+    expect(helpers.paceLabel({ diff: 10, timePct: 40 })).toBe("normal")
+    expect(helpers.paceLabel({ diff: 0, timePct: 40 })).toBe("ahead")
+    expect(helpers.paceLabel({ diff: -2, timePct: 40 })).toBe("fast")
+    expect(helpers.paceLabel({ diff: -6, timePct: 40 })).toBe("over")
+    expect(helpers.paceLabel({ diff: null, timePct: null })).toBe("unknown")
+    expect(helpers.paceLabel({ diff: -10, timePct: 1 })).toBe("normal")
+    expect(helpers.paceHint(0)).toBe(" · 慢于时间 0.00 pp")
+    // signedPp keeps the sign, so the magnitude gets a "+" even for overrun.
+    expect(helpers.paceHint(-2.5)).toBe(" · 快于时间 +2.50 pp")
+    const over = helpers.paceCopy({ diff: -6, timePct: 40 })
+    expect(over.tone).toBe("over")
+    expect(over.headline).toContain("超支")
+    expect(over.body).toContain("快于时间流逝")
+    const normal = helpers.paceCopy({ diff: 10, timePct: 40 })
+    expect(normal.tone).toBe("normal")
+    expect(normal.body).toContain("慢于时间流逝")
+  })
+
+  it("picks the selected site's own snapshot and a loading shell otherwise", () => {
+    const cn = { ...helpers.idleQuota("cn", null), remaining: 10, total: 200, sites: [{ site: "cn", available: true, accounts: [], activeId: null }] }
+    const showing = cn
+    expect(helpers.viewForSite(showing, {}, "cn")).toBe(showing)
+    const shell = helpers.viewForSite(showing, {}, "intl")
+    expect(shell.site).toBe("intl")
+    expect(shell.remaining).toBeNull()
+    expect(shell.status).toBe("ok")
+    const snap = { ...cn, site: "intl", remaining: 99 }
+    expect(helpers.viewForSite(showing, { intl: snap }, "intl")).toBe(snap)
+  })
+
+  it("separates loading, error, and not-logged-in states", () => {
+    const sites = [{ site: "cn", available: false, accounts: [], activeId: null }, { site: "intl", available: true, accounts: [], activeId: null }]
+    const shell = { ...helpers.idleQuota("cn", null), status: "ok", sites }
+    expect(helpers.isLoading(shell, { hasSnapshot: false, pending: false })).toBe(true)
+    expect(helpers.isLoading(shell, { hasSnapshot: true, pending: false })).toBe(false)
+    expect(helpers.isLoading({ ...shell, status: "error" }, { hasSnapshot: false, pending: true })).toBe(false)
+    expect(helpers.isErrorState({ ...shell, status: "error", site: "cn" }, sites)).toBe(false)
+    expect(helpers.isErrorState({ ...shell, status: "error", site: "intl" }, sites)).toBe(true)
+    expect(helpers.siteUnavailable(sites, "cn")).toBe(true)
+    expect(helpers.siteUnavailable(sites, "intl")).toBe(false)
+  })
+
+  it("maps CodeBuddy providers to sites", () => {
+    expect(helpers.siteOfProvider("codebuddy-cn")).toBe("cn")
+    expect(helpers.siteOfProvider("codebuddy-intl")).toBe("intl")
+    expect(helpers.siteOfProvider("codebuddy")).toBe("cn")
+    expect(helpers.siteOfProvider("openai")).toBeUndefined()
+  })
+
+  it("filters and sorts active rate limits, per model and site", () => {
+    const rl = (model: string, unlockAt: number | null, site: "cn" | "intl" = "intl", accountId = "acct") => ({
+      site, accountId, model, message: `${model} limited`, unlockAt,
+    })
+    const { current, others } = helpers.activeRateLimits([rl("a", 1000), rl("b", 2000)], 0, "a", "intl")
+    expect(current?.model).toBe("a")
+    expect(others.map((x: any) => x.model)).toEqual(["b"])
+    const filtered = helpers.activeRateLimits([rl("expired", 500), rl("unknown", null)], 1000, "nobody", "intl")
+    expect(filtered.current).toBeUndefined()
+    expect(filtered.others.map((x: any) => x.model)).toEqual(["unknown"])
+    const sorted = helpers.activeRateLimits([rl("late", 3000), rl("unknown", null), rl("soon", 1000)], 0, "nobody", "intl")
+    expect(sorted.others.map((x: any) => x.model)).toEqual(["soon", "late", "unknown"])
+    const crossSite = helpers.activeRateLimits([rl("gpt-5.4", 1000, "cn"), rl("gpt-5.4", 2000, "intl")], 0, "gpt-5.4", "intl")
+    expect(crossSite.current?.site).toBe("intl")
+    expect(crossSite.others.map((x: any) => x.site)).toEqual(["cn"])
+    expect(helpers.limitTitle({ model: "m" }, true)).toContain("当前模型限流中")
+    expect(helpers.limitTitle({ model: "m" }, false)).toContain("该账号有限流")
+  })
+
+  it("renders the countdown and check-in copy", () => {
+    const now = new Date(2026, 0, 1, 12, 0, 0).getTime()
+    expect(helpers.countdown(now + 125_000, now)).toBe("约 2 分 5 秒后解除（12:02 解除）")
+    expect(helpers.countdown(null, now)).toBe("解除时间未知，请稍后重试（成功请求后自动消失）")
+    expect(helpers.checkinLabel({ site: "cn", active: true, checkedInToday: false, pending: false, credit: null, stale: false, error: null }))
+      .toEqual({ text: "今日签到 · 未领取", canClaim: true })
+    expect(helpers.checkinLabel({ site: "cn", active: true, checkedInToday: true, pending: false, credit: 5, stale: false, error: null }))
+      .toEqual({ text: "今日签到 · 已领取 +5 积分", canClaim: false })
+    expect(helpers.checkinLabel({ site: "cn", active: true, checkedInToday: true, pending: false, credit: null, stale: false, error: null }))
+      .toEqual({ text: "今日签到 · 已签到", canClaim: false })
+    expect(helpers.checkinLabel({ site: "intl", active: false, checkedInToday: false, pending: false, credit: null, stale: false, error: null })).toBeNull()
+    expect(helpers.checkinLabel({ site: "cn", active: true, checkedInToday: false, pending: false, credit: null, stale: false, error: "x" })).toBeNull()
+  })
+
+  it("reports freshness per status", () => {
+    expect(helpers.freshness({ status: "ok" })).toEqual({ text: "实时", color: "#3ddc97" })
+    expect(helpers.freshness({ status: "cached", ageSeconds: 12 })).toEqual({ text: "缓存（12 秒前）", color: "#ffb84d" })
+    expect(helpers.freshness({ status: "stale" })).toEqual({ text: "过期", color: "#ff7a7a" })
+    expect(helpers.freshness({ status: "error" })).toEqual({ text: "不可用", color: "#ff7a7a" })
+  })
+})
+
+describe("gui/settings-logic.js", () => {
+  it("maps known server errors to Chinese and falls back otherwise", () => {
+    expect(settingsLogic.toChineseError("active account cannot be removed", "x")).toContain("当前账号不可删除")
+    expect(settingsLogic.toChineseError("could not write the config", "x")).toBe("写入配置失败")
+    expect(settingsLogic.toChineseError("something else", "兜底")).toBe("兜底")
+    expect(settingsLogic.toChineseError(null, "兜底")).toBe("兜底")
+  })
+
+  it("applies setConfig results: requested values on success, disk snapshot on failure", () => {
+    expect(settingsLogic.applyWriteResult({ refreshMinutes: 10, overwrite: false }, { ok: true, refreshMinutes: 20 }, { refreshMinutes: 20 }))
+      .toEqual({ refreshMinutes: 20, overwrite: false })
+    expect(settingsLogic.applyWriteResult({ refreshMinutes: 10, overwrite: true }, { ok: false, refreshMinutes: 10, overwrite_config: false }, { overwrite_config: true }))
+      .toEqual({ refreshMinutes: 10, overwrite: false })
+    expect(settingsLogic.applyWriteResult({ refreshMinutes: 10, overwrite: false }, { ok: true, refreshMinutes: 15, overwrite_config: true }, { refreshMinutes: 15 }))
+      .toEqual({ refreshMinutes: 15, overwrite: true })
+  })
+
+  it("offers account actions per active state", () => {
+    expect(settingsLogic.accountActionOptions(true).map((o: any) => o.value)).toEqual(["rename", "clear", "remove-disabled"])
+    expect(settingsLogic.accountActionOptions(false).map((o: any) => o.value)).toEqual(["rename", "clear", "remove"])
+  })
+
+  it("offers interval choices and parses valid values", () => {
+    expect(settingsLogic.intervalOptions()).toEqual(["5", "10", "15", "20", "30"].map((v: string) => ({ value: v, label: `${v} 分钟` })))
+    expect(settingsLogic.parseInterval("15")).toBe(15)
+    expect(settingsLogic.parseInterval("0")).toBeNull()
+    expect(settingsLogic.parseInterval("31")).toBeNull()
+    expect(settingsLogic.parseInterval("1.5")).toBeNull()
+    expect(settingsLogic.parseInterval(undefined)).toBeNull()
+  })
+
+  it("filters accounts by site and summarizes them", () => {
+    const sites = [
+      { site: "cn", accounts: [{ id: "cn:u1", label: "alice" }, { id: "cn:u2", label: "bob" }], activeId: "cn:u1" },
+      { site: "intl", accounts: [], activeId: null },
+    ]
+    expect(settingsLogic.accountsForSite(sites, "cn").map((a: any) => a.id)).toEqual(["cn:u1", "cn:u2"])
+    expect(settingsLogic.accountsForSite(sites, "intl")).toEqual([])
+    expect(settingsLogic.accountSummary(sites[0])).toBe("2 个账号 · alice（当前）、bob")
+    expect(settingsLogic.accountSummary(sites[1])).toBe("未登录")
+  })
+
+  it("flattens the catalog into grouped search options parseable back to provider+model", () => {
+    const providers = [
+      { id: "deepseek", models: [{ id: "deepseek-chat", name: "DeepSeek Chat" }] },
+      { id: "openrouter", models: [{ id: "x/y", name: "Y" }] },
+    ]
+    const opts = settingsLogic.toSearchOptions(providers, settingsLogic.allowedProviders([]))
+    expect(opts).toHaveLength(1)
+    expect(opts[0].group).toBe("deepseek")
+    expect(JSON.parse(opts[0].value)).toEqual({ provider: "deepseek", model: "deepseek-chat" })
+    const extra = settingsLogic.toSearchOptions(providers, settingsLogic.allowedProviders(["openrouter"]))
+    expect(extra).toHaveLength(2)
+  })
+
+  it("serialises config writes and keeps going after a rejection", async () => {
+    const q = settingsLogic.makeConfigQueue()
+    const order: number[] = []
+    const p1 = q(async () => { order.push(1); await Promise.resolve(); order.push(2) })
+    const p2 = q(async () => { order.push(3) })
+    await Promise.all([p1, p2])
+    expect(order).toEqual([1, 2, 3])
+    const q2 = settingsLogic.makeConfigQueue()
+    const p3 = q2(async () => { throw new Error("boom") })
+    await expect(p3).rejects.toThrow("boom")
+    expect(await q2(async () => 7)).toBe(7)
+  })
+})
+
+describe("gui/store.js", () => {
+  it("serves per-site snapshots and lets the newest read win", async () => {
+    const calls: string[] = []
+    let resolveIntl: ((v: unknown) => void) | undefined
+    const rpc = async (method: string, input: any) => {
+      calls.push(`${method}:${input?.site || ""}`)
+      if (method === "read" && input.site === "intl") {
+        return new Promise((resolve) => { resolveIntl = resolve })
+      }
+      return { ok: true, site: "cn", total: 200, used: 50, remaining: 150, sites: [
+        { site: "cn", available: true, accounts: [{ id: "cn:u1", label: "a" }], activeId: "cn:u1" },
+        { site: "intl", available: true, accounts: [], activeId: null },
+      ], rateLimits: [], checkin: null }
+    }
+    const store = storeModule.createQuotaStore({ rpc, refreshMinutes: { get: () => 10, set: () => {} } })
+    await store.refresh({ site: "cn" })
+    expect(store.read().remaining).toBe(150)
+    expect(store.pendingSite()).toBeNull()
+    const p = store.refresh({ site: "intl" })
+    expect(store.pendingSite()).toBe("intl")
+    resolveIntl!({ ok: true, site: "intl", total: 100, used: 10, remaining: 90, sites: [], rateLimits: [], checkin: null })
+    await p
+    expect(store.read().site).toBe("intl")
+    expect(store.read().remaining).toBe(90)
+    expect(store.snapshots().cn.remaining).toBe(150)
+    expect(calls).toEqual(["read:cn", "read:intl"])
+  })
+
+  it("clears a site's snapshot when the account is switched", async () => {
+    const rpc = async (method: string, input: any) => {
+      if (method === "read") return { ok: true, site: input.site, total: 200, used: 50, remaining: 150, sites: [], rateLimits: [], checkin: null }
+      return { ok: true, error: null }
+    }
+    const store = storeModule.createQuotaStore({ rpc, refreshMinutes: { get: () => 10, set: () => {} } })
+    await store.refresh({ site: "cn" })
+    expect(store.snapshots().cn.remaining).toBe(150)
+    const r = await store.switchAccount("cn", "cn:u2")
+    expect(r.ok).toBe(true)
+    expect(store.read().site).toBe("cn")
+    expect(store.read().remaining).toBe(150) // fresh read after the switch
+  })
+
+  it("keeps the previous reading as stale when a later read fails", async () => {
+    let fail = false
+    const rpc = async () => {
+      if (fail) throw new Error("offline")
+      return { ok: true, site: "cn", total: 200, used: 50, remaining: 150, sites: [], rateLimits: [], checkin: null }
+    }
+    const store = storeModule.createQuotaStore({ rpc, refreshMinutes: { get: () => 10, set: () => {} } })
+    await store.refresh({ site: "cn" })
+    fail = true
+    await store.refresh({ site: "cn" })
+    expect(store.read().status).toBe("stale")
+    expect(store.read().remaining).toBe(150)
+    expect(store.read().error).toBe("offline")
+  })
+})

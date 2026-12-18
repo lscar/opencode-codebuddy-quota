@@ -71,13 +71,12 @@ OpenCode 插件：在状态栏显示 CodeBuddy 额度胶囊，并把 CodeBuddy �
 ```sh
 bun install
 bun run check        # typecheck + 全部测试
-bun run build:gui    # 构建桌面端 GUI（dist/gui-experimental.cjs）
 ```
 
 插件由三部分构成（同一个 npm 包）：
 
 - `server.ts` / `src/server/*`：额度取数、模型导入、本地代理、RPC。
-- `src/gui.tsx` / `src/gui/*`：桌面端 GUI（状态栏胶囊与弹窗），SolidJS。
+- `gui/`：桌面端 GUI（状态栏胶囊与弹窗），Psychoscript 插件（`plugin.toml` + CommonJS）。
 - `rpc.ts`：服务端与 GUI 之间的契约。
 
 ## 限制
@@ -86,7 +85,7 @@ bun run build:gui    # 构建桌面端 GUI（dist/gui-experimental.cjs）
 - 启动签到是一次性检查（启动后 5 分钟），没有每日定时器；OpenCode 没开的那天不会签到。
 - 本地代理是 "confused deputy"：本机任意进程都能借它用 JWT 调上游，接受此风险。
 - 模型倍率名称来自上游 `credits` 字段；上游未声明时倍率标签会省略。
-- 7688 网关在同进程的多个 workspace 间共享，且沿用**首个绑定实例**的凭证与配置（store / models / embeddingMode）。因此插件重载后在 GUI 里重新登录或改嵌入配置，代理仍用首实例的旧值；若上游返回 401/403，日志会提示「重启 OpenCode 或重新登录」以刷新凭证。这是单监听实例设计的已知取舍。
+- 7688 网关在同进程的多个 workspace 间共享，且沿用**首个绑定实例**的凭证与配置（store / models）。因此插件重载后在 GUI 里重新登录，代理仍用首实例的旧凭证；若上游返回 401/403，日志会提示「重启 OpenCode 或重新登录」以刷新凭证。这是单监听实例设计的已知取舍。
 
 ## License
 
