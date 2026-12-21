@@ -224,7 +224,10 @@ describe("registerModelPicker", () => {
     // Smooth, capsule-like feel: rounded rows that react to hover and press.
     expect(row.props.radius).toBeGreaterThan(0)
     expect(row.props.px).toBeGreaterThanOrEqual(10)
-    expect(row.props.hoverTransition).toBeDefined()
+    // The host validates hoverTransition as SECONDS in [0, 60] (not ms). A value
+    // above 60 makes every rendered row throw and floods the dialog with errors.
+    expect(row.props.hoverTransition).toBeGreaterThanOrEqual(0)
+    expect(row.props.hoverTransition).toBeLessThanOrEqual(60)
     expect(row.props.pressScale).toBeDefined()
     expect(row.props.bounce).toBeDefined()
   })

@@ -194,7 +194,8 @@ function registerModelPicker(ctx, deps) {
                       py: 7,
                       radius: 8,
                       hover: "surface-hover",
-                      hoverTransition: 120,
+                      // Seconds, not ms: the host rejects values above 60.
+                      hoverTransition: 0.12,
                       pressScale: 0.98,
                       bounce: true,
                       onPress: () => {
