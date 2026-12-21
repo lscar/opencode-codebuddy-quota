@@ -371,6 +371,7 @@ describe("ensureConfigFile", () => {
       accounts: { cn: [], intl: [] }, activeId: { cn: null, intl: null }, selected: "cn", aliases: {},
     })
     expect(written.checkin).toEqual({})
+    expect(written.travel).toEqual({})
     expect(written.ratelimit).toEqual({ entries: [] })
   })
 
@@ -401,10 +402,11 @@ describe("ensureConfigFile", () => {
     expect(backups).toHaveLength(1)
     const written = JSON.parse(writes[0])
     expect(written.plugin_version).toBe(pluginVersion())
-    const { plugin_version: _marker, auth, checkin, ratelimit, ...defaults } = written
+    const { plugin_version: _marker, auth, checkin, travel, ratelimit, ...defaults } = written
     expect(defaults).toEqual({ ...DEFAULT_CONFIG, overwrite_config: true })
     expect(auth).toBeDefined()
     expect(checkin).toBeDefined()
+    expect(travel).toBeDefined()
     expect(ratelimit).toBeDefined()
   })
 

@@ -121,12 +121,13 @@ export const CONFIG_FILE_NAME = "codebuddy-quota.json"
  * Keeping them in one file means the plugin no longer scatters credentials,
  * check-in history and rate-limit notices across `~/.config/opencode`.
  */
-export const QUOTA_STATE_SECTIONS = ["auth", "checkin", "ratelimit"] as const
+export const QUOTA_STATE_SECTIONS = ["auth", "checkin", "travel", "ratelimit"] as const
 export type QuotaStateSection = (typeof QUOTA_STATE_SECTIONS)[number]
 
 const emptyState = (): Record<QuotaStateSection, unknown> => ({
   auth: { accounts: { cn: [], intl: [] }, activeId: { cn: null, intl: null }, selected: "cn", aliases: {} },
   checkin: {},
+  travel: {},
   ratelimit: { entries: [] },
 })
 
