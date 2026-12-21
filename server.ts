@@ -251,8 +251,8 @@ export default Plugin.define({
       source,
       log,
       rateLimitStore,
-      setSettings: (refreshMinutes, overwriteConfig, autoCheckin) =>
-        setSettings({}, refreshMinutes, overwriteConfig, autoCheckin),
+      setSettings: (refreshMinutes, overwriteConfig, autoActivities) =>
+        setSettings({}, refreshMinutes, overwriteConfig, autoActivities),
       setModelMapping: (id, mapping) => setModelMapping({}, id, mapping),
       setModelExcluded: (id, excluded) => setModelExcluded({}, id, excluded),
       getCatalog: (site) => catalogBySite.get(site) ?? null,
@@ -270,7 +270,7 @@ export default Plugin.define({
     // One delayed check per startup: five minutes in, claim the daily check-in
     // for every account that has an open activity (not just the active one).
     const startupCheckin = scheduleStartupCheckin({
-      enabled: () => loadConfig().auto_checkin,
+      enabled: () => loadConfig().auto_activities,
       check: () => claimAllAccounts({
         accounts: () => {
           const cache = store.all()

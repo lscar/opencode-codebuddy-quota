@@ -62,7 +62,7 @@ OpenCode 插件：在状态栏显示 CodeBuddy 额度胶囊，并把 CodeBuddy �
 - `overwrite_config`：默认 `false`；设为 `true` 后，文件里的 `plugin_version` 落后于插件版本时，插件会整体覆盖该文件。覆盖前会把旧文件备份为 `.bak`（单份，每次覆盖都会被最新一次覆盖），版本比较只按 `x.y.z` 数字段，忽略预发布与构建元数据（如 `-rc.1`、`+build`）。
 - `plugin_version`：由插件写入的标记，记录该文件是按哪个插件版本生成的，用户无需编辑。
 - `package_version`：写入 provider 的 `@ai-sdk/openai-compatible` 版本，取插件测试通过的版本（默认值见 `config.default.json`），会随上游 npm 包更新；由插件维护，用户无需手动填写。
-- `auto_checkin`：默认 `true`；启动时自动签到开关。关闭后只在弹窗里手动领取，启动不再检查。
+- `auto_activities`：默认 `true`；自动参加活动开关（启动 5 分钟后自动签到并派出/领取猫猫旅行，已完成跳过）。关闭后只在弹窗里手动操作；旧字段名 `auto_checkin` 仍兼容读取。
 - `refresh_minutes`：后台拉取额度的间隔，1–30 分钟，默认 10。
 
 签到记录写在 `~/.config/opencode/codebuddy-quota.json` 的 `checkin` 分节（按账号 id 记本地日期），可删除该分节后重新签到。旧的 `codebuddy-quota-auth.json`、`codebuddy-quota-checkin.json`、`codebuddy-quota-ratelimit.json` 会在首次写入时自动合并并删除。

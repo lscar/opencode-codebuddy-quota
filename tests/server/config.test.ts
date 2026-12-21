@@ -725,21 +725,49 @@ describe("settings writes: excluded_models and overwrite_config", () => {
     expect(JSON.parse(read()!).refresh_minutes).toBe(20)
   })
 
-  it("setSettings persists auto_checkin and loadConfig reads it back", () => {
+  it("setSettings persists auto_activities and loadConfig reads it back", () => {
     const { deps, read } = mk(JSON.stringify(DEFAULT_CONFIG))
     expect(setSettings(deps, 10, false, false).ok).toBe(true)
-    expect(JSON.parse(read()!).auto_checkin).toBe(false)
-    expect(loadConfig({ configPath: "x.json", readFile: read }).auto_checkin).toBe(false)
+    expect(JSON.parse(read()!).auto_activities).toBe(false)
+    expect(loadConfig({ configPath: "x.json", readFile: read }).auto_activities).toBe(false)
   })
 })
 
-describe("auto_checkin", () => {
-  it("defaults to true", () => {
-    expect(DEFAULT_CONFIG.auto_checkin).toBe(true)
+describe("auto_activities", () => {
+  const mk = (initial: string) => {
+    let file = initial
+    const deps = {
+      configPath: "/cfg/codebuddy-quota.json",
+      readFile: () => file,
+      writeFile: (_p: string, s: string) => { file = s },
+      mkdir: () => {},
+    }
+    return { deps, read: () => file }
+  }
+
+  it("defaults to true and syncs with config.default.json", () => {
+    expect(DEFAULT_CONFIG.auto_activities).toBe(true)
   })
 
   it("a malformed value keeps the default", () => {
-    const c = loadConfig({ configPath: "x.json", readFile: () => '{"auto_checkin":"yes"}' })
-    expect(c.auto_checkin).toBe(true)
+    const c = loadConfig({ configPath: "x.json", readFile: () => '{"auto_activities":"yes"}' })
+    expect(c.auto_activities).toBe(true)
+  })
+
+  it("auto_activities wins when present; legacy auto_checkin is used when absent", () => {
+    expect(loadConfig({ configPath: "x", readFile: () => '{"auto_activities":false}' }).auto_activities).toBe(false)
+    expect(loadConfig({ configPath: "x", readFile: () => '{"auto_checkin":false}' }).auto_activities).toBe(false)
+    expect(loadConfig({ configPath: "x", readFile: () => '{"auto_activities":true,"auto_checkin":false}' }).auto_activities).toBe(true)
+    expect(loadConfig({ configPath: "x", readFile: () => '{"auto_activities":"yes"}' }).auto_activities).toBe(true)
+  })
+
+  it("a legacy auto_checkin=false is honoured until auto_activities is written", () => {
+    // A pre-rename config has no auto_activities key at all.
+    const { auto_activities: _omitted, ...legacy } = DEFAULT_CONFIG
+    const { deps, read } = mk(JSON.stringify({ ...legacy, auto_checkin: false }))
+    expect(loadConfig({ configPath: "x.json", readFile: read }).auto_activities).toBe(false)
+    expect(setSettings(deps, 10, false, true).ok).toBe(true)
+    expect(JSON.parse(read()!).auto_activities).toBe(true)
+    expect(loadConfig({ configPath: "x.json", readFile: read }).auto_activities).toBe(true)
   })
 })

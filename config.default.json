@@ -39,5 +39,5 @@
   "package_version": "2.0.90",
   "overwrite_config": false,
   "refresh_minutes": 10,
-  "auto_checkin": true
+  "auto_activities": true
 }

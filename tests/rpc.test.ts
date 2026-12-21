@@ -23,8 +23,8 @@ describe("CodebuddyQuota contract", () => {
     expect(Object.keys(config.input.properties ?? {})).toEqual([])
     expect(config.input.additionalProperties).toBe(false)
     expect(config.output.additionalProperties).toBe(false)
-    expect(config.output.required).toEqual(["refreshMinutes", "overwrite_config", "auto_checkin"])
-    expect(Object.keys(config.output.properties)).toEqual(["refreshMinutes", "overwrite_config", "auto_checkin"])
+    expect(config.output.required).toEqual(["refreshMinutes", "overwrite_config", "auto_activities"])
+    expect(Object.keys(config.output.properties)).toEqual(["refreshMinutes", "overwrite_config", "auto_activities"])
   })
 
 
@@ -88,11 +88,11 @@ describe("settings RPC methods", () => {
     expect(rm.type).toBe("integer")
     expect(rm.minimum).toBe(1)
     expect(rm.maximum).toBe(30)
-    expect(Object.keys(s.input.properties).sort()).toEqual(["auto_checkin", "overwrite_config", "refreshMinutes"])
+    expect(Object.keys(s.input.properties).sort()).toEqual(["auto_activities", "overwrite_config", "refreshMinutes"])
     expect(s.input.required).toEqual([])
     expect(s.input.additionalProperties).toBe(false)
-    expect(Object.keys(s.output.properties).sort()).toEqual(["auto_checkin", "error", "ok", "overwrite_config", "refreshMinutes"])
-    expect(s.output.required.sort()).toEqual(["auto_checkin", "error", "ok", "overwrite_config", "refreshMinutes"])
+    expect(Object.keys(s.output.properties).sort()).toEqual(["auto_activities", "error", "ok", "overwrite_config", "refreshMinutes"])
+    expect(s.output.required.sort()).toEqual(["auto_activities", "error", "ok", "overwrite_config", "refreshMinutes"])
     expect(s.output.additionalProperties).toBe(false)
   })
 

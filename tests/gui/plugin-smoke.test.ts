@@ -150,13 +150,13 @@ function defaultRpc(catalogOverride?: AnyRecord, modelsOverride?: AnyRecord[]) {
     calls.push(`${method}:${JSON.stringify(input || {})}`)
     switch (method) {
       case "read": return { ...quotaBody, site: input.site || "cn" }
-      case "config": return { refreshMinutes: 10, overwrite_config: false, auto_checkin: true }
+      case "config": return { refreshMinutes: 10, overwrite_config: false, auto_activities: true }
       case "listAccounts": return { sites: quotaBody.sites }
       case "listModels": return { models: modelsOverride ?? [
         { id: "gpt-5.4", name: "GPT", mapped: true, excluded: false, provider: "openai", providerName: "OpenAI" },
       ] }
       case "listModelsDev": return catalog
-      case "setConfig": return { ok: true, refreshMinutes: input.refreshMinutes ?? 10, overwrite_config: input.overwrite_config ?? false, auto_checkin: input.auto_checkin ?? true, error: null }
+      case "setConfig": return { ok: true, refreshMinutes: input.refreshMinutes ?? 10, overwrite_config: input.overwrite_config ?? false, auto_activities: input.auto_activities ?? true, error: null }
       case "setModelExcluded": return { ok: true, error: null }
       case "setModelMapping": return { ok: true, error: null }
       case "login": return { ok: true, error: null }
@@ -330,15 +330,17 @@ describe("gui plugin smoke (CommonJS init/dialog/settings)", () => {
     expect(order.every((i) => i >= 0)).toBe(true)
     expect(order).toEqual([...order].sort((a, b) => a - b))
     expect(all).toContain("自动刷新间隔")
-    expect(all).toContain("启动时自动签到")
+    expect(all).toContain("自动参加活动")
+    const descriptions = findNodes(root, (n) => n.kind === "settingsRow").map((n) => String(n.props.description ?? ""))
+    expect(descriptions).toContain("启动 5 分钟后自动签到并派出/领取猫猫旅行，已完成跳过")
     expect(all).toContain("升级时覆盖配置")
     expect(all).toContain("国内站")
     expect(all).toContain("国际站")
     expect(all.some((t) => t.includes("gpt-5.4"))).toBe(true)
     expect(all.some((t) => t.includes("已过滤"))).toBe(false)
-    // switches: show=on for a non-excluded model, auto-checkin and overwrite on/off from config
+    // switches: show=on for a non-excluded model, auto-activities and overwrite on/off from config
     const switches = findNodes(root, (n) => n.kind === "switch")
-    expect(switches.map((s) => s.props.label)).toEqual(["启动时自动签到", "显示 gpt-5.4", "升级时覆盖配置"])
+    expect(switches.map((s) => s.props.label)).toEqual(["自动参加活动", "显示 gpt-5.4", "升级时覆盖配置"])
     expect(switches.map((s) => s.props.checked)).toEqual([true, true, false])
     // initial reads happened
     expect(calls.some((c) => c.startsWith("config:"))).toBe(true)

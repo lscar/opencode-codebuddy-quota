@@ -42,11 +42,12 @@ export interface QuotaConfig {
    */
   refresh_minutes: number
   /**
-   * Check the daily check-in once, five minutes after startup. On by default:
-   * the startup check is the only way a desktop user ever gets checked in
-   * without opening the CodeBuddy client.
+   * Run the daily activities (check-in and the cat travel depart/claim flow)
+   * once, five minutes after startup. On by default: the startup run is the
+   * only way a desktop user ever completes them without opening the CodeBuddy
+   * client. `auto_checkin` in older config files is still read as a fallback.
    */
-  auto_checkin: boolean
+  auto_activities: boolean
 }
 
 /**
@@ -111,7 +112,7 @@ export const DEFAULT_CONFIG: QuotaConfig = {
   package_version: DEFAULT_PACKAGE_VERSION,
   overwrite_config: false,
   refresh_minutes: 10,
-  auto_checkin: true,
+  auto_activities: true,
 }
 
 export const CONFIG_FILE_NAME = "codebuddy-quota.json"
@@ -477,6 +478,12 @@ export function loadConfig(deps: LoadConfigDeps = {}): QuotaConfig {
   // written verbatim into the provider's `package` spec.
   const packageVersion = isVersion(parsed.package_version) ? parsed.package_version : undefined
   const overwrite = typeof parsed.overwrite_config === "boolean" ? parsed.overwrite_config : undefined
+  // Prefer the current field; a config written before the rename only has the
+  // legacy `auto_checkin`, which must keep working without a migration step.
+  const autoActivities =
+    typeof parsed.auto_activities === "boolean" ? parsed.auto_activities
+    : typeof parsed.auto_checkin === "boolean" ? parsed.auto_checkin
+    : DEFAULT_CONFIG.auto_activities
 
   return {
     models: models ? { ...DEFAULT_CONFIG.models, ...models } : DEFAULT_CONFIG.models,
@@ -484,7 +491,7 @@ export function loadConfig(deps: LoadConfigDeps = {}): QuotaConfig {
     package_version: packageVersion ?? DEFAULT_CONFIG.package_version,
     overwrite_config: overwrite ?? DEFAULT_CONFIG.overwrite_config,
     refresh_minutes: refreshMinutes(parsed.refresh_minutes) ?? DEFAULT_CONFIG.refresh_minutes,
-    auto_checkin: typeof parsed.auto_checkin === "boolean" ? parsed.auto_checkin : DEFAULT_CONFIG.auto_checkin,
+    auto_activities: autoActivities,
   }
 }
 
@@ -635,7 +642,7 @@ export function setModelExcluded(
 }
 
 /**
- * Write refresh_minutes, overwrite_config and auto_checkin in one pass. The
+ * Write refresh_minutes, overwrite_config and auto_activities in one pass. The
  * handler fills the untouched fields from the disk snapshot, so a single
  * read→mutate→write persists the caller's one change without disturbing the
  * others.
@@ -644,7 +651,7 @@ export function setSettings(
   deps: WriteConfigDeps,
   minutes: number,
   overwriteConfig: boolean,
-  autoCheckin: boolean,
+  autoActivities: boolean,
 ): WriteConfigResult {
   if (refreshMinutes(minutes) === undefined) {
     return { ok: false, error: "refresh_minutes must be an integer from 1 to 30" }
@@ -653,6 +660,6 @@ export function setSettings(
     ...cfg,
     refresh_minutes: minutes,
     overwrite_config: overwriteConfig,
-    auto_checkin: autoCheckin,
+    auto_activities: autoActivities,
   }))
 }

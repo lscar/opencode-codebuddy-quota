@@ -14,7 +14,7 @@ function registerSettings(ctx, deps) {
   // Page state; read inside buildPage, repainted via deps.repaint() on change.
   let minutes = 10
   let overwrite = false
-  let autoCheckin = true
+  let autoActivities = true
   let sites = []
   let sitesLoaded = false
   let accountError = null
@@ -35,7 +35,7 @@ function registerSettings(ctx, deps) {
       if (v && typeof v.refreshMinutes === "number" && Number.isInteger(v.refreshMinutes)
         && v.refreshMinutes >= 1 && v.refreshMinutes <= 30) minutes = v.refreshMinutes
       if (v && typeof v.overwrite_config === "boolean") overwrite = v.overwrite_config
-      if (v && typeof v.auto_checkin === "boolean") autoCheckin = v.auto_checkin
+      if (v && typeof v.auto_activities === "boolean") autoActivities = v.auto_activities
       deps.repaint()
     } catch { /* keep the defaults */ }
   }
@@ -115,10 +115,10 @@ function registerSettings(ctx, deps) {
     deps.repaint()
   }
 
-  const writeAutoCheckin = async (value) => {
-    const r = await queueConfig(() => rpc("setConfig", { auto_checkin: value }))
-    if (r && typeof r.auto_checkin === "boolean") autoCheckin = r.auto_checkin
-    error = r && r.ok ? null : toChineseError(r && r.error, "无法保存签到开关")
+  const writeAutoActivities = async (value) => {
+    const r = await queueConfig(() => rpc("setConfig", { auto_activities: value }))
+    if (r && typeof r.auto_activities === "boolean") autoActivities = r.auto_activities
+    error = r && r.ok ? null : toChineseError(r && r.error, "无法保存自动参加活动开关")
     deps.repaint()
   }
 
@@ -261,16 +261,16 @@ function registerSettings(ctx, deps) {
     ),
     ui.settingsRow(
       {
-        key: "auto-checkin",
-        id: "codebuddy-quota-auto-checkin",
-        title: "启动时自动签到",
-        description: "启动 5 分钟后检查今日签到，已签则跳过；失败不重试。感叹号只是提醒，点弹窗里的「领取」可立即签",
+        key: "auto-activities",
+        id: "codebuddy-quota-auto-activities",
+        title: "自动参加活动",
+        description: "启动 5 分钟后自动签到并派出/领取猫猫旅行，已完成跳过",
       },
       ui.switch({
-        key: "auto-checkin-switch",
-        label: "启动时自动签到",
-        checked: autoCheckin,
-        onChange: (e) => { void guard(() => writeAutoCheckin(!!(e && e.checked)), "无法保存签到开关") },
+        key: "auto-activities-switch",
+        label: "自动参加活动",
+        checked: autoActivities,
+        onChange: (e) => { void guard(() => writeAutoActivities(!!(e && e.checked)), "无法保存自动参加活动开关") },
       }),
     ),
   ])
@@ -395,7 +395,7 @@ function registerSettings(ctx, deps) {
 
   const versionKey = () => [
     deps.changed ? deps.changed.Version() : "",
-    minutes, overwrite ? 1 : 0, autoCheckin ? 1 : 0, sitesLoaded ? 1 : 0, accountError || "", error || "",
+    minutes, overwrite ? 1 : 0, autoActivities ? 1 : 0, sitesLoaded ? 1 : 0, accountError || "", error || "",
     sites.map((s) => `${s.site}:${s.available ? 1 : 0}:${s.activeId || ""}:${(s.accounts || []).map((a) => `${a.id}=${a.label}`).join(",")}`).join(";"),
     models.map((m) => `${m.id}:${m.excluded ? 1 : 0}:${m.mapped ? 1 : 0}:${done[m.id] || ""}`).join(";"),
     catalogStatus, supportedCatalogVersion, catalogVersion || "",
