@@ -189,6 +189,82 @@ describe("registerModelPicker", () => {
     expect(after).toBeLessThan(before)
   })
 
+  it("gives the picker body horizontal padding so it is not flush against the frame", async () => {
+    const host = fakeHost()
+    const rpc = async () => ({ catalogStatus: "ok", providers })
+    const controller = picker.registerModelPicker(host.ctx, {
+      ui: host.ui, Dialog: host.dialog, rpc, repaint: () => {},
+    })
+    controller.open({ codebuddyId: "gpt", onPick: () => {} })
+    await Promise.resolve()
+    await Promise.resolve()
+
+    const view = { Memo: (_k: string, _v: any, build: () => any) => build() }
+    const tree = host.spec().render(view)
+    const root = findNodes(tree, (n: any) => n.kind === "col" && n.props.key === "picker-root")[0]
+    // The header is inset by the host; the body must be inset too, or the search
+    // field / count / rows hug the frame and misalign with the title.
+    expect(root.props.px).toBe(16)
+  })
+
+  it("renders each result row with capsule-like hover/press transitions and its own inset", async () => {
+    const host = fakeHost()
+    const rpc = async () => ({ catalogStatus: "ok", providers })
+    const controller = picker.registerModelPicker(host.ctx, {
+      ui: host.ui, Dialog: host.dialog, rpc, repaint: () => {},
+    })
+    controller.open({ codebuddyId: "gpt", onPick: () => {} })
+    await Promise.resolve()
+    await Promise.resolve()
+
+    const view = { Memo: (_k: string, _v: any, build: () => any) => build() }
+    const tree = host.spec().render(view)
+    const list = findNodes(tree, (n: any) => n.kind === "virtualList")[0]
+    const row = list.props.renderRow(0)
+    // Smooth, capsule-like feel: rounded rows that react to hover and press.
+    expect(row.props.radius).toBeGreaterThan(0)
+    expect(row.props.px).toBeGreaterThanOrEqual(10)
+    expect(row.props.hoverTransition).toBeDefined()
+    expect(row.props.pressScale).toBeDefined()
+    expect(row.props.bounce).toBeDefined()
+  })
+
+  it("animates the result list on entry and lays out changes smoothly", async () => {
+    const host = fakeHost()
+    const rpc = async () => ({ catalogStatus: "ok", providers })
+    const controller = picker.registerModelPicker(host.ctx, {
+      ui: host.ui, Dialog: host.dialog, rpc, repaint: () => {},
+    })
+    controller.open({ codebuddyId: "gpt", onPick: () => {} })
+    await Promise.resolve()
+    await Promise.resolve()
+
+    const view = { Memo: (_k: string, _v: any, build: () => any) => build() }
+    const tree = host.spec().render(view)
+    const list = findNodes(tree, (n: any) => n.kind === "virtualList")[0]
+    // A presence enter transition makes results fade/slide in as the query changes.
+    expect(list.props.enter).toBeTruthy()
+    expect(list.props.layout).toBe(true)
+  })
+
+  it("shows a placeholder when the search has no matches", async () => {
+    const host = fakeHost()
+    const rpc = async () => ({ catalogStatus: "ok", providers })
+    const controller = picker.registerModelPicker(host.ctx, {
+      ui: host.ui, Dialog: host.dialog, rpc, repaint: () => {},
+    })
+    controller.open({ codebuddyId: "zzzznope", onPick: () => {} })
+    await Promise.resolve()
+    await Promise.resolve()
+    host.editor.SetText("zzzznope")
+    host.fireChanged()
+
+    const view = { Memo: (_k: string, _v: any, build: () => any) => build() }
+    const tree = host.spec().render(view)
+    const emptyTexts = findNodes(tree, (n: any) => n.kind === "text" && /没有匹配/.test(n.props.content))
+    expect(emptyTexts.length).toBeGreaterThan(0)
+  })
+
   it("does not throw when opened before the catalog has loaded", async () => {
     const host = fakeHost()
     let resolveRpc: (v: any) => void = () => {}

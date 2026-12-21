@@ -143,8 +143,11 @@ function registerModelPicker(ctx, deps) {
     id: "model-picker",
     title: "选择映射",
     render: (view) =>
-      view.Memo("model-picker", version, () =>
-        ui.col({ key: "picker-root", w: "full", gap: 0 }, [
+      view.Memo("model-picker", version, () => {
+        // Read the cached snapshot once per render. The row callbacks close over
+        // this stable array instead of re-searching (~31 times per frame).
+        const results = resultsFor()
+        return ui.col({ key: "picker-root", w: "full", gap: 0, px: 16 }, [
           ui.dialogHeader({ key: "header", title: `选择映射 · ${currentId}`, closeLabel: "关闭" }),
           ui.field({
             key: "search",
@@ -156,46 +159,61 @@ function registerModelPicker(ctx, deps) {
             focusDown: "results",
           }),
           ui.text(
-            `${resultsFor().length} 个结果 · 全部 ${index ? index.all().length : 0} 个模型`,
+            `${results.length} 个结果 · 全部 ${index ? index.all().length : 0} 个模型`,
             { key: "count", size: 11, color: "text-weaker", mt: 4, mb: 6 },
           ),
-          ui.virtualList({
-            key: "results",
-            count: resultsFor().length,
-            estimatedRowHeight: 34,
-            version,
-            rowKey: (i) => resultsFor()[i] ? `${resultsFor()[i].providerId}/${resultsFor()[i].model}` : `row-${i}`,
-            scrollToIndex,
-            renderRow: (i) => {
-              const item = resultsFor()[i]
-              if (!item) return ui.box({ key: `empty-${i}` }, [])
-              const chosen = { provider: item.providerId, model: item.model }
-              return ui.row(
-                {
-                  key: `row-${item.providerId}-${item.model}`,
-                  w: "full",
-                  gap: 8,
-                  align: "center",
-                  px: 8,
-                  py: 6,
-                  hover: "surface-hover",
-                  onPress: () => {
-                    const cb = onPick
-                    onPick = null
-                    Dialog.Close("model-picker")
-                    if (cb) cb(chosen)
-                  },
+          results.length === 0
+            ? ui.text("没有匹配的模型，换个关键词试试", {
+                key: "empty",
+                size: 12,
+                color: "text-weaker",
+                py: 18,
+              })
+            : ui.virtualList({
+                key: "results",
+                count: results.length,
+                estimatedRowHeight: 34,
+                version,
+                // Presence + layout animations give the list the same soft feel
+                // as the capsule: rows fade/slide in and reflow smoothly.
+                enter: "fade slide-up",
+                layout: true,
+                rowKey: (i) => results[i] ? `${results[i].providerId}/${results[i].model}` : `row-${i}`,
+                scrollToIndex,
+                renderRow: (i) => {
+                  const item = results[i]
+                  if (!item) return ui.box({ key: `empty-${i}` }, [])
+                  const chosen = { provider: item.providerId, model: item.model }
+                  return ui.row(
+                    {
+                      key: `row-${item.providerId}-${item.model}`,
+                      w: "full",
+                      gap: 8,
+                      align: "center",
+                      px: 10,
+                      py: 7,
+                      radius: 8,
+                      hover: "surface-hover",
+                      hoverTransition: 120,
+                      pressScale: 0.98,
+                      bounce: true,
+                      onPress: () => {
+                        const cb = onPick
+                        onPick = null
+                        Dialog.Close("model-picker")
+                        if (cb) cb(chosen)
+                      },
+                    },
+                    [
+                      ui.text(item.providerId, { key: "pv", size: 10, color: "text-weak" }),
+                      ui.text(item.model, { key: "model", size: 12, weight: "semibold", color: "text-strong" }),
+                      ui.text(item.providerName, { key: "vendor", size: 11, color: "text-weaker" }),
+                    ],
+                  )
                 },
-                [
-                  ui.text(item.providerId, { key: "pv", size: 10, color: "text-weak" }),
-                  ui.text(item.model, { key: "model", size: 12, weight: "semibold", color: "text-strong" }),
-                  ui.text(item.providerName, { key: "vendor", size: 11, color: "text-weaker" }),
-                ],
-              )
-            },
-          }),
-        ]),
-      ),
+              }),
+        ])
+      }),
     onDismiss: () => {
       onPick = null
       if (editor) editor.SetText("")
