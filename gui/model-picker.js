@@ -78,30 +78,28 @@ function registerModelPicker(ctx, deps) {
   let catalog = null
   let index = null
   let loading = null
-  let editor = null
   let results = []
   let version = 0
   let scrollToIndex = 0
   let onPick = null
   let currentId = ""
 
+  // Create the editor during setup, not lazily on open: the host binds a field
+  // to the n-th editor a setup creates, so a late one would not be the field's
+  // content and typing into it would not register.
+  const editor = ctx.CreateEditor("")
+
   // The dialog can be opened before the catalog RPC has resolved (or after it
   // failed), so never assume the index exists — render an empty list instead.
   const resultsFor = () => (editor && index ? index.search(editor.Text()) : results)
 
-  const onEditorChanged = () => {
-    results = index ? index.search(editor.Text()) : []
-    scrollToIndex = 0
-    version += 1
-    repaint()
-  }
-
-  const ensureEditor = () => {
-    if (editor) return
-    editor = ctx.CreateEditor("")
-    if (editor.Changed && typeof editor.Changed.Connect === "function") {
-      editor.Changed.Connect(onEditorChanged)
-    }
+  if (editor.Changed && typeof editor.Changed.Connect === "function") {
+    editor.Changed.Connect(() => {
+      results = index ? index.search(editor.Text()) : []
+      scrollToIndex = 0
+      version += 1
+      repaint()
+    })
   }
 
   const load = () => {
@@ -125,13 +123,14 @@ function registerModelPicker(ctx, deps) {
   const open = (opts) => {
     currentId = opts.codebuddyId || ""
     onPick = opts.onPick
-    ensureEditor()
     editor.SetText("")
     results = index ? index.search("") : []
     scrollToIndex = 0
     version += 1
     repaint()
     Dialog.Open("model-picker")
+    // Put the caret in the search field so the user can type immediately.
+    if (typeof editor.Focus === "function") editor.Focus()
     // Share the catalog load with the settings page: a failed or still-pending
     // load must not block opening the dialog, but a successful one fills it in.
     void load().catch(() => {})
@@ -147,8 +146,10 @@ function registerModelPicker(ctx, deps) {
           ui.field({
             key: "search",
             editor,
+            w: "full",
             placeholder: "输入厂商名或模型名前缀…",
             icon: "search",
+            clearable: true,
             focusDown: "results",
           }),
           ui.text(

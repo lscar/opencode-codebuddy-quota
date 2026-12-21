@@ -7,9 +7,9 @@ import { createRequire } from "node:module"
 
 const require = createRequire(import.meta.url)
 // These modules live in the repo root gui/ and are plain CommonJS.
-const helpers = require("./dialog-helpers.js") as Record<string, any>
-const settingsLogic = require("./settings-logic.js") as Record<string, any>
-const storeModule = require("./store.js") as Record<string, any>
+const helpers = require("../../gui/dialog-helpers.js") as Record<string, any>
+const settingsLogic = require("../../gui/settings-logic.js") as Record<string, any>
+const storeModule = require("../../gui/store.js") as Record<string, any>
 
 describe("gui/dialog-helpers.js", () => {
   it("normalizes a quota payload and computes usedPct/timePct/diff", () => {

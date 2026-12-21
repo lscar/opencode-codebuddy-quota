@@ -2,7 +2,7 @@ import { describe, expect, it } from "bun:test"
 import { createRequire } from "node:module"
 
 const require = createRequire(import.meta.url)
-const { makeRpc } = require("./rpc.js") as {
+const { makeRpc } = require("../../gui/rpc.js") as {
   makeRpc: (server: { RpcAsync: (...args: any[]) => Promise<any> }) =>
     (method: string, input?: object) => Promise<any>
 }

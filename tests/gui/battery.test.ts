@@ -2,7 +2,7 @@ import { describe, expect, it } from "bun:test"
 import { createRequire } from "node:module"
 
 const require = createRequire(import.meta.url)
-const battery = require("./battery.js") as {
+const battery = require("../../gui/battery.js") as {
   paceColor: (diff: number | null, timePct: number | null) => string
   remainingPercent: (quota: Record<string, unknown>) => number | null
   clampPct: (value: number | null) => number

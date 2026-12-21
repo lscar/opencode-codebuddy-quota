@@ -2,7 +2,7 @@ import { describe, expect, it } from "bun:test"
 import { createRequire } from "node:module"
 
 const require = createRequire(import.meta.url)
-const picker = require("./model-picker.js") as Record<string, any>
+const picker = require("../../gui/model-picker.js") as Record<string, any>
 
 function findNodes(root: any, pred: (n: any) => boolean, out: any[] = []): any[] {
   if (!root || typeof root !== "object") return out
@@ -86,15 +86,47 @@ describe("registerModelPicker", () => {
       isOpen: () => opened,
     }
     let spec: any
+    const editor = {
+      text: "",
+      focused: false,
+      focusCalls: 0,
+      Text() { return this.text },
+      SetText(v: string) { this.text = v },
+      Focus() { this.focusCalls += 1; this.focused = true },
+      Blur() { this.focused = false },
+      Version() { return 0 },
+      Changed: { Connect: () => ({ Disconnect() {} }) },
+    }
+    let createEditorCalls = 0
     const ctx = {
-      CreateEditor: () => {
-        let text = ""
-        return { Text: () => text, SetText: (v: string) => { text = v }, Changed: { Connect: () => ({ Disconnect() {} }) } }
-      },
+      CreateEditor: () => { createEditorCalls += 1; return editor },
       AddDialog: (s: any) => { spec = s },
     }
-    return { ui, dialog, ctx, spec: () => spec }
+    return { ui, dialog, ctx, spec: () => spec, editor, createEditorCalls: () => createEditorCalls }
   }
+
+  it("creates the editor at setup and focuses it when the dialog opens", async () => {
+    const host = fakeHost()
+    const rpc = async () => ({ catalogStatus: "ok", providers })
+    const controller = picker.registerModelPicker(host.ctx, {
+      ui: host.ui, Dialog: host.dialog, rpc, repaint: () => {},
+    })
+    // The editor must be created once, at registration time (setup), not lazily:
+    // the host binds a field to the editor by creation order.
+    expect(host.createEditorCalls()).toBe(1)
+    controller.open({ codebuddyId: "gpt-5.4", onPick: () => {} })
+    // Opening should move keyboard focus into the search field so typing works.
+    expect(host.editor.focusCalls).toBeGreaterThan(0)
+
+    const view = { Memo: (_k: string, _v: any, build: () => any) => build() }
+    const tree = host.spec().render(view)
+    const field = findNodes(tree, (n: any) => n.kind === "field")[0]
+    // Styling: a full-width search field with a magnifier icon and a clear button.
+    expect(field.props.w).toBe("full")
+    expect(field.props.icon).toBe("search")
+    expect(field.props.clearable).toBe(true)
+    expect(field.props.editor).toBe(host.editor)
+  })
 
   it("does not throw when opened before the catalog has loaded", async () => {
     const host = fakeHost()

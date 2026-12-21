@@ -99,7 +99,7 @@ function loadInit(host: AnyRecord) {
   const fs = require("node:fs")
   const path = require("node:path")
   const vm = require("node:vm")
-  const dir = import.meta.dir
+  const dir = path.join(import.meta.dir, "..", "..", "gui")
   const cache = new Map<string, any>()
   const fakeRequire = (from: string) => (request: string) => {
     if (request === "@opencode/plugin") {
