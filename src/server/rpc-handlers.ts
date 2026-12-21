@@ -5,6 +5,7 @@ import { createLoginGate, type LoginGate } from "./login-gate"
 import { getAuthState, openBrowser, pollToken, type SiteAuth } from "./login"
 import { unmappedModels } from "./model-info"
 import type { ModelsDevCatalog } from "./pricing"
+import { SUPPORTED_CATALOG_VERSION, type CatalogReadResult, type CatalogStatus } from "./models-dev"
 import { resolveSite } from "./site-select"
 import { siteInfo } from "./site-state"
 import type { TokenStore } from "./token-store"
@@ -29,10 +30,21 @@ export interface RpcHandlers {
   setModelMapping(input: unknown): Promise<{ ok: boolean; error: string | null }>
   setModelExcluded(input: unknown): Promise<{ ok: boolean; error: string | null }>
   listUnmapped(input: unknown): Promise<{ models: Array<{ id: string; name: string }> }>
-  listModels(): Promise<{ models: Array<{ id: string; name: string; mapped: boolean; excluded: boolean }> }>
+  listModels(): Promise<{
+    models: Array<{
+      id: string
+      name: string
+      mapped: boolean
+      excluded: boolean
+      provider: string | null
+      providerName: string | null
+    }>
+  }>
   listModelsDev(): Promise<{
-    usedProviders: string[]
-    providers: Array<{ id: string; models: Array<{ id: string; name: string }> }>
+    catalogStatus: CatalogStatus
+    supportedCatalogVersion: string
+    catalogVersion: string | null
+    providers: Array<{ id: string; name: string; models: Array<{ id: string; name: string }> }>
   }>
   checkinClaim(input: unknown): Promise<{ ok: boolean; alreadyCheckedIn: boolean; credit: number; error: string | null }>
   listAccounts(): Promise<{ sites: SiteInfo[] }>
@@ -73,6 +85,8 @@ export interface HandlerDeps {
   getCatalog?: (site: Site) => readonly CatalogModel[] | null
   /** Reads the models.dev catalog for the mapping picker; absent yields no providers. */
   readModelsDevCatalog?: () => ModelsDevCatalog | null
+  /** Reads the catalog together with its status/version for the settings page. */
+  readCatalogStatus?: () => CatalogReadResult
   /** Current config (for the unmapped-model check); absent means every catalog model is treated as unmapped. */
   loadConfig?: () => QuotaConfig
   /** Check-in status + claim source; absent makes `checkin` null and claims unavailable. */
@@ -240,16 +254,27 @@ export function makeRpcHandlers(deps: HandlerDeps): RpcHandlers {
       // Guard excluded_models: a hand-edited file could carry a non-array here.
       const excluded = Array.isArray(config.excluded_models) ? config.excluded_models : []
       const seen = new Set<string>()
-      const models: Array<{ id: string; name: string; mapped: boolean; excluded: boolean }> = []
+      const models: Array<{
+        id: string
+        name: string
+        mapped: boolean
+        excluded: boolean
+        provider: string | null
+        providerName: string | null
+      }> = []
+      const catalog = deps.readModelsDevCatalog?.() ?? null
       for (const site of ["cn", "intl"] as Site[]) {
         for (const m of deps.getCatalog?.(site) ?? []) {
           if (seen.has(m.id)) continue
           seen.add(m.id)
+          const provider = Object.hasOwn(config.models, m.id) ? config.models[m.id].provider : null
           models.push({
             id: m.id,
             name: m.name,
             mapped: Object.hasOwn(config.models, m.id),
             excluded: excluded.includes(m.id),
+            provider,
+            providerName: provider ? catalog?.[provider]?.name ?? null : null,
           })
         }
       }
@@ -259,21 +284,23 @@ export function makeRpcHandlers(deps: HandlerDeps): RpcHandlers {
       return { models }
     },
     async listModelsDev() {
-      const catalog = deps.readModelsDevCatalog?.() ?? null
-      // The providers the user already maps to, so the picker never hides a
-      // provider a custom mapping depends on.
-      const usedProviders = [...new Set(
-        Object.values(deps.loadConfig?.()?.models ?? {}).map((m) => m.provider).filter(Boolean),
-      )].sort()
+      const read = deps.readCatalogStatus?.()
+      const catalog = read?.catalog ?? null
       const providers = Object.entries(catalog ?? {})
         .map(([id, entry]) => ({
           id,
+          name: entry.name ?? id,
           models: Object.entries(entry.models ?? {})
             .map(([modelId, model]) => ({ id: modelId, name: model.name ?? modelId }))
             .sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0)),
         }))
         .sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))
-      return { usedProviders, providers }
+      return {
+        catalogStatus: read?.status ?? "unreadable",
+        supportedCatalogVersion: SUPPORTED_CATALOG_VERSION,
+        catalogVersion: read?.catalogVersion ?? null,
+        providers,
+      }
     },
     async login(input) {
       const site = (input as { site: Site }).site

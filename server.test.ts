@@ -6,6 +6,7 @@ import type { QuotaSource, Reading } from "./src/server/quota-source"
 import type { RateLimitStore } from "./src/server/rate-limit-store"
 import type { CheckinSource } from "./src/server/checkin-source"
 import type { Site } from "./src/shared"
+import type { CatalogReadResult } from "./src/server/models-dev"
 
 const reading = (): Reading => ({
   remaining: 100, used: 10, total: 110,
@@ -515,14 +516,47 @@ describe("settings RPC handlers", () => {
       }),
     })
     const out = (await (handlers as unknown as { listModels(): Promise<unknown> }).listModels()) as {
-      models: Array<{ id: string; name: string; mapped: boolean; excluded: boolean }>
+      models: Array<{
+        id: string
+        name: string
+        mapped: boolean
+        excluded: boolean
+        provider: string | null
+        providerName: string | null
+      }>
     }
     expect(out.models).toHaveLength(2)
     // Sorted by id ascending so the settings list and the config file agree.
     expect(out.models).toEqual([
-      { id: "glm-5.3", name: "GLM", mapped: false, excluded: true },
-      { id: "gpt-5.4", name: "GPT", mapped: true, excluded: false },
+      { id: "glm-5.3", name: "GLM", mapped: false, excluded: true, provider: null, providerName: null },
+      { id: "gpt-5.4", name: "GPT", mapped: true, excluded: false, provider: "openai", providerName: null },
     ])
+  })
+
+  it("listModels annotates each model with its mapped provider and vendor display name", async () => {
+    const handlers = makeRpcHandlers({
+      ...baseDeps(),
+      getCatalog: () => [
+        { id: "x", name: "X", credits: null, imageInput: false, efforts: [], defaultEffort: null },
+        { id: "y", name: "Y", credits: null, imageInput: false, efforts: [], defaultEffort: null },
+      ],
+      loadConfig: () => ({
+        ...DEFAULT_CONFIG,
+        models: { x: { provider: "deepseek", model: "m" } },
+      }),
+      readModelsDevCatalog: () => ({ deepseek: { name: "DeepSeek", models: {} } }),
+    })
+    const out = (await (handlers as unknown as { listModels(): Promise<unknown> }).listModels()) as {
+      models: Array<{ id: string; provider: string | null; providerName: string | null }>
+    }
+    expect(out.models.find((m) => m.id === "x")).toMatchObject({
+      provider: "deepseek",
+      providerName: "DeepSeek",
+    })
+    expect(out.models.find((m) => m.id === "y")).toMatchObject({
+      provider: null,
+      providerName: null,
+    })
   })
 
   it("listModels sorts models by id, not by catalog order", async () => {
@@ -549,39 +583,46 @@ describe("settings RPC handlers", () => {
     }
     expect(out.models).toEqual([])
   })
-  it("listModelsDev trims entries to {id, models:[{id,name}]} and handles null", async () => {
-    const handlers = makeRpcHandlers({
-      ...baseDeps(),
-      readModelsDevCatalog: () => ({
-        deepseek: { models: { "deepseek-v4": { name: "DeepSeek V4", cost: {} as never } } },
-      }),
-    })
-    const out = (await (handlers as unknown as { listModelsDev(): Promise<unknown> }).listModelsDev()) as {
-      providers: Array<{ id: string; models: Array<{ id: string; name: string }> }>
+  it("listModelsDev reports catalog status, version and trimmed providers", async () => {
+    const result: CatalogReadResult = {
+      catalog: {
+        deepseek: { name: "DeepSeek", models: { "deepseek-v4": { name: "DeepSeek V4" } } },
+      },
+      status: "ok",
+      catalogVersion: "v9（2.6.6）",
     }
-    expect(out.providers).toEqual([
-      { id: "deepseek", models: [{ id: "deepseek-v4", name: "DeepSeek V4" }] },
-    ])
-
-    const empty = makeRpcHandlers({ ...baseDeps(), readModelsDevCatalog: () => null })
-    expect(await (empty as unknown as { listModelsDev(): Promise<unknown> }).listModelsDev()).toEqual({
-      usedProviders: [], providers: [],
+    const handlers = makeRpcHandlers({ ...baseDeps(), readCatalogStatus: () => result })
+    const out = (await (handlers as unknown as { listModelsDev(): Promise<unknown> }).listModelsDev()) as {
+      catalogStatus: string
+      supportedCatalogVersion: string
+      catalogVersion: string | null
+      providers: Array<{ id: string; name: string; models: Array<{ id: string; name: string }> }>
+      usedProviders?: unknown
+    }
+    expect(out).toEqual({
+      catalogStatus: "ok",
+      supportedCatalogVersion: "v9",
+      catalogVersion: "v9（2.6.6）",
+      providers: [{ id: "deepseek", name: "DeepSeek", models: [{ id: "deepseek-v4", name: "DeepSeek V4" }] }],
     })
+    expect(out).not.toHaveProperty("usedProviders")
   })
 
-  it("listModelsDev reports the providers the user already maps to", async () => {
-    const handlers = makeRpcHandlers({
-      ...baseDeps(),
-      readModelsDevCatalog: () => null,
-      loadConfig: () => ({
-        ...DEFAULT_CONFIG,
-        models: { a: { provider: "some-vendor", model: "x" }, b: { provider: "deepseek", model: "y" } },
-      }),
-    })
-    const out = (await (handlers as unknown as { listModelsDev(): Promise<unknown> }).listModelsDev()) as {
-      usedProviders: string[]
+  it("listModelsDev passes through a version-mismatch status with no providers", async () => {
+    const result: CatalogReadResult = {
+      catalog: null,
+      status: "version-mismatch",
+      catalogVersion: "v4（2.6.6）",
     }
-    expect(out.usedProviders).toEqual(["deepseek", "some-vendor"])
+    const handlers = makeRpcHandlers({ ...baseDeps(), readCatalogStatus: () => result })
+    const out = (await (handlers as unknown as { listModelsDev(): Promise<unknown> }).listModelsDev()) as {
+      catalogStatus: string
+      catalogVersion: string | null
+      providers: unknown[]
+    }
+    expect(out.catalogStatus).toBe("version-mismatch")
+    expect(out.catalogVersion).toBe("v4（2.6.6）")
+    expect(out.providers).toEqual([])
   })
 })
 

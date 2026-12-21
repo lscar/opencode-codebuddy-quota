@@ -12,7 +12,7 @@ import type { SiteAuth } from "./src/server/login"
 import { createDedupedLogger } from "./src/server/logger"
 import { buildModels } from "./src/server/model-info"
 import { createAccountAwareModelsCache, type ModelsListResponse } from "./src/server/models-endpoint"
-import { readModelsDevCatalog } from "./src/server/models-dev"
+import { readCatalog, readModelsDevCatalog } from "./src/server/models-dev"
 import type { ModelsDevCatalog } from "./src/server/pricing"
 import { latestTaggedVersion } from "./src/server/package-version"
 import { createProxy } from "./src/server/proxy"
@@ -257,6 +257,7 @@ export default Plugin.define({
       setModelExcluded: (id, excluded) => setModelExcluded({}, id, excluded),
       getCatalog: (site) => catalogBySite.get(site) ?? null,
       readModelsDevCatalog,
+      readCatalogStatus: () => readCatalog(),
       loadConfig,
       afterLogin: async (site) => importSite(site, await importDeps()),
       onAccountChange: invalidateModels,

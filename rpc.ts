@@ -206,8 +206,10 @@ export const CodebuddyQuota = Rpc.define({
                 name: { type: "string" },
                 mapped: { type: "boolean" },
                 excluded: { type: "boolean" },
+                provider: nullableString,
+                providerName: nullableString,
               },
-              required: ["id", "name", "mapped", "excluded"],
+              required: ["id", "name", "mapped", "excluded", "provider", "providerName"],
               additionalProperties: false,
             },
           },
@@ -240,14 +242,16 @@ export const CodebuddyQuota = Rpc.define({
       output: {
         type: "object",
         properties: {
-          /** Providers the user already maps to; the picker always offers these too. */
-          usedProviders: { type: "array", items: { type: "string" } },
+          catalogStatus: { type: "string", enum: ["ok", "missing", "version-mismatch", "unreadable"] },
+          supportedCatalogVersion: { type: "string" },
+          catalogVersion: nullableString,
           providers: {
             type: "array",
             items: {
               type: "object",
               properties: {
                 id: { type: "string" },
+                name: { type: "string" },
                 models: {
                   type: "array",
                   items: {
@@ -258,12 +262,12 @@ export const CodebuddyQuota = Rpc.define({
                   },
                 },
               },
-              required: ["id", "models"],
+              required: ["id", "name", "models"],
               additionalProperties: false,
             },
           },
         },
-        required: ["usedProviders", "providers"],
+        required: ["catalogStatus", "supportedCatalogVersion", "catalogVersion", "providers"],
         additionalProperties: false,
       },
     },

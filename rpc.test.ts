@@ -113,13 +113,17 @@ describe("settings RPC methods", () => {
     expect(Object.keys(s.output.properties).sort()).toEqual(["error", "ok"])
   })
 
-  it("listModels returns {id,name,mapped,excluded} models", () => {
+  it("listModels returns models annotated with provider and providerName", () => {
     const s = m("listModels")
     expect(Object.keys(s.input.properties ?? {})).toEqual([])
     const items = (s.output.properties.models as unknown as { items: Schema }).items
-    expect(Object.keys(items.properties).sort()).toEqual(["excluded", "id", "mapped", "name"])
+    expect(Object.keys(items.properties).sort()).toEqual([
+      "excluded", "id", "mapped", "name", "provider", "providerName",
+    ])
     expect(items.additionalProperties).toBe(false)
-    expect(items.required.sort()).toEqual(["excluded", "id", "mapped", "name"])
+    expect(items.required.sort()).toEqual([
+      "excluded", "id", "mapped", "name", "provider", "providerName",
+    ])
   })
 
   it("setModelMapping takes codebuddyId/provider/model and returns ok/error", () => {
@@ -141,11 +145,17 @@ describe("settings RPC methods", () => {
     expect(items.additionalProperties).toBe(false)
   })
 
-  it("listModelsDev returns providers of {id, models of {id,name}}", () => {
+  it("listModelsDev reports catalog status and providers of {id,name,models}", () => {
     const s = m("listModelsDev")
     expect(Object.keys(s.input.properties ?? {})).toEqual([])
+    expect(Object.keys(s.output.properties).sort()).toEqual([
+      "catalogStatus", "catalogVersion", "providers", "supportedCatalogVersion",
+    ])
+    expect(s.output.required.sort()).toEqual([
+      "catalogStatus", "catalogVersion", "providers", "supportedCatalogVersion",
+    ])
     const items = (s.output.properties.providers as unknown as { items: Schema }).items
-    expect(Object.keys(items.properties).sort()).toEqual(["id", "models"])
+    expect(Object.keys(items.properties).sort()).toEqual(["id", "models", "name"])
     const modelItems = (items.properties.models as unknown as { items: Schema }).items
     expect(Object.keys(modelItems.properties).sort()).toEqual(["id", "name"])
     expect(modelItems.additionalProperties).toBe(false)
