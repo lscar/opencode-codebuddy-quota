@@ -218,14 +218,22 @@ function registerSettings(ctx, deps) {
       codebuddyId: id,
       onPick: async ({ provider, model }) => {
         if (typeof provider !== "string" || typeof model !== "string" || !provider || !model) return
-        const r = await queueConfig(() => rpc("setModelMapping", { codebuddyId: id, provider, model }))
-        if (r && r.ok) {
-          done = { ...done, [id]: `${provider}/${model}` }
-          models = models.map((x) => (x.id === id ? { ...x, mapped: true } : x))
-          expanded = null
-          error = null
-        } else {
-          error = toChineseError(r && r.error, "无法保存映射")
+        try {
+          const r = await queueConfig(() => rpc("setModelMapping", { codebuddyId: id, provider, model }))
+          if (r && r.ok) {
+            done = { ...done, [id]: `${provider}/${model}` }
+            // The server derives providerName from the persisted config; re-read
+            // so the model moves into its vendor group instead of staying in 未映射.
+            await loadModels()
+            expanded = null
+            error = null
+          } else {
+            error = toChineseError(r && r.error, "无法保存映射")
+          }
+        } catch (e) {
+          // rpc() throws on transport failures; surface a message instead of an
+          // unhandled rejection from the row's onPress callback.
+          error = toChineseError(errorText(e), "无法保存映射")
         }
         deps.repaint()
       },

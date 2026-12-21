@@ -1,4 +1,4 @@
-// Psychoscript GUI plugin for OpenCode Desktop (contract 1.21).
+// Psychoscript GUI plugin for OpenCode Desktop (contract 1.22).
 // Loaded directly by the host as CommonJS: no bundler, no ESM, no JSX.
 // The host injects `require("@opencode/plugin")` and `require("@opencode/ui")`.
 const plugin = require("@opencode/plugin")

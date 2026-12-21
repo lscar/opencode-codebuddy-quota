@@ -467,6 +467,89 @@ describe("gui plugin smoke (CommonJS init/dialog/settings)", () => {
     })
   })
 
+  it("re-fetches models after saving a mapping so the vendor group updates", async () => {
+    // The server is the source of truth for a model's provider/display name.
+    // Simulate it persisting the mapping and recomputing providerName on the next
+    // listModels read.
+    const models: AnyRecord[] = [
+      { id: "gpt-5.4", name: "GPT", mapped: false, excluded: false, provider: null, providerName: null },
+    ]
+    // A real RPC serializes its result: return fresh object copies each call so
+    // the settings state cannot be mutated by aliasing (that would hide the bug).
+    let persisted = false
+    const { rpcImpl: base } = defaultRpc(undefined, models)
+    const rpcImpl = async (method: string, input: AnyRecord): Promise<AnyRecord> => {
+      if (method === "setModelMapping") {
+        const result = await base(method, input)
+        if (result.ok) persisted = true
+        return result
+      }
+      const result = await base(method, input)
+      if (method === "listModels") {
+        return { models: result.models.map((m: AnyRecord) => ({
+          ...m,
+          mapped: persisted ? true : m.mapped,
+          provider: persisted ? "deepseek" : m.provider,
+          providerName: persisted ? "DeepSeek" : m.providerName,
+        })) }
+      }
+      return result
+    }
+    const host = makeHost(rpcImpl)
+    loadInit(host)
+    await wait()
+    const settings = host.contributions.find((c) => c.kind === "settingsPage")!.spec
+
+    // Before the save the model sits in the "未映射" group.
+    let root = settings.render(host.view, {})
+    const beforeTitles = findNodes(root, (n) => n.kind === "collapsible").map((n) => String(n.props.title ?? ""))
+    expect(beforeTitles.some((t) => t.includes("未映射"))).toBe(true)
+
+    // Open the picker, choose the first row (deepseek), let the save settle.
+    let editBtn = findNodes(root, (n) => n.kind === "button" && n.props.text === "编辑映射")[0]
+    await editBtn.props.onPress()
+    root = settings.render(host.view, {})
+    await findNodes(root, (n) => n.kind === "button" && n.props.text === "打开搜索…")[0].props.onPress()
+    await wait()
+    const pickerSpec = host.contributions.find((c) => c.kind === "dialog" && c.spec.id === "model-picker")!.spec
+    const list = findNodes(pickerSpec.render(host.view, {}), (n) => n.kind === "virtualList")[0]
+    await findNodes(list.props.renderRow(0), (n) => n.props && typeof n.props.onPress === "function")[0].props.onPress()
+    await wait()
+
+    // After the save the model must move out of "未映射" into its vendor group.
+    const afterTitles = findNodes(settings.render(host.view, {}), (n) => n.kind === "collapsible")
+      .map((n) => String(n.props.title ?? ""))
+    expect(afterTitles.some((t) => t.includes("DeepSeek"))).toBe(true)
+    expect(afterTitles.some((t) => t.includes("未映射"))).toBe(false)
+  })
+
+  it("shows an error (not an unhandled rejection) when saving the mapping fails at the transport layer", async () => {
+    const { rpcImpl: base } = defaultRpc(undefined, [
+      { id: "gpt-5.4", name: "GPT", mapped: false, excluded: false, provider: null, providerName: null },
+    ])
+    const rpcImpl = async (method: string, input: AnyRecord): Promise<AnyRecord> => {
+      if (method === "setModelMapping") throw new Error("network down")
+      return base(method, input)
+    }
+    const host = makeHost(rpcImpl)
+    loadInit(host)
+    await wait()
+    const settings = host.contributions.find((c) => c.kind === "settingsPage")!.spec
+    let root = settings.render(host.view, {})
+    await findNodes(root, (n) => n.kind === "button" && n.props.text === "编辑映射")[0].props.onPress()
+    root = settings.render(host.view, {})
+    await findNodes(root, (n) => n.kind === "button" && n.props.text === "打开搜索…")[0].props.onPress()
+    await wait()
+    const pickerSpec = host.contributions.find((c) => c.kind === "dialog" && c.spec.id === "model-picker")!.spec
+    const list = findNodes(pickerSpec.render(host.view, {}), (n) => n.kind === "virtualList")[0]
+    await findNodes(list.props.renderRow(0), (n) => n.props && typeof n.props.onPress === "function")[0].props.onPress()
+    await wait()
+
+    const err = findNodes(settings.render(host.view, {}), (n) =>
+      n.kind === "text" && /无法保存映射/.test(String(n.props.content ?? "")))
+    expect(err.length).toBeGreaterThan(0)
+  })
+
   it("changing the refresh interval sends setConfig with only refreshMinutes", async () => {
     const { rpcImpl, calls } = defaultRpc()
     const host = makeHost(rpcImpl)

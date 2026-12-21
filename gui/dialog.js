@@ -1,5 +1,5 @@
 // The CodeBuddy quota dialog (Dialog id "quota"), built on the Psychoscript
-// @opencode/ui node API (contract 1.21).
+// @opencode/ui node API (contract 1.22).
 //
 // A soft blue accent marks the selected site tag and active account, tinted cards
 // group the pace/rate-limit notices, and the headline number stays theme-adaptive.

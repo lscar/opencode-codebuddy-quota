@@ -225,11 +225,6 @@ function registerModelPicker(ctx, deps) {
     load,
     state: () => catalog,
     open,
-    // Allow the settings page to wire the editor signal once the editor exists.
-    refresh: () => {
-      version += 1
-      repaint()
-    },
   }
 }
 

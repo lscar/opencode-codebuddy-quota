@@ -1,4 +1,4 @@
-// Tests for the migrated Psychoscript GUI (contract 1.21): pure helpers in
+// Tests for the migrated Psychoscript GUI (contract 1.22): pure helpers in
 // gui/dialog-helpers.js and gui/settings-logic.js, the shared store, and a
 // smoke check that the plugin registers its dialog, settings page and slot
 // with the host's own shapes.
