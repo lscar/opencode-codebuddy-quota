@@ -39,8 +39,11 @@ bun run check      # = bunx tsc --noEmit && bun test
   （`CatalogModel` / `ImportedModel`），不要用 `as any` 绕过去。
 - 注释解释**为什么**，不解释是什么；过时的注释比没有注释更糟，改逻辑时同步改注释。
   代码里一律用英文注释，用户可见文案用中文。
-- 一个文件一个职责。测试与源文件同目录（`foo.ts` 旁边是 `foo.test.ts`）；
-  新加测试文件时，不要用不存在的模块名命名。
+- 一个文件一个职责。测试统一放在 `tests/` 下，并按被测代码层级分目录：
+  源码 `src/server/x.ts` 的测试是 `tests/server/x.test.ts`，源码 `rpc.ts` 的测试是
+  `tests/rpc.test.ts`，GUI 的测试是 `tests/gui/x.test.ts`。不要把测试放在业务代码同级
+  （宿主会把 `gui/` 下的 `*.test.ts` 当插件源码加载而报错）。新加测试文件时，
+  不要用不存在的模块名命名。
 - 不引入新依赖，除非确实不能再少了；先看 `package.json` 里已有的。
 
 ## 不要做的事
