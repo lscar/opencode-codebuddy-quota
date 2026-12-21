@@ -97,12 +97,18 @@ describe("registerModelPicker", () => {
       Version() { return 0 },
       Changed: { Connect: () => ({ Disconnect() {} }) },
     }
+    let changedCb: (() => void) | null = null
+    editor.Changed = { Connect: (cb: () => void) => { changedCb = cb; return { Disconnect() {} } } }
     let createEditorCalls = 0
     const ctx = {
       CreateEditor: () => { createEditorCalls += 1; return editor },
       AddDialog: (s: any) => { spec = s },
     }
-    return { ui, dialog, ctx, spec: () => spec, editor, createEditorCalls: () => createEditorCalls }
+    return {
+      ui, dialog, ctx, spec: () => spec, editor,
+      createEditorCalls: () => createEditorCalls,
+      fireChanged: () => { if (changedCb) changedCb() },
+    }
   }
 
   it("creates the editor at setup and focuses it when the dialog opens", async () => {
@@ -126,6 +132,61 @@ describe("registerModelPicker", () => {
     expect(field.props.icon).toBe("search")
     expect(field.props.clearable).toBe(true)
     expect(field.props.editor).toBe(host.editor)
+  })
+
+  it("renders from cached results and never re-reads the editor inside render", async () => {
+    const host = fakeHost()
+    const bigProviders = Array.from({ length: 332 }, (_, p) => ({
+      id: `provider-${p}`,
+      name: `Provider ${p}`,
+      models: Array.from({ length: 34 }, (_, m) => ({ id: `model-${p}-${m}`, name: `Model ${p} ${m}` })),
+    }))
+    const rpc = async () => ({ catalogStatus: "ok", providers: bigProviders })
+    const controller = picker.registerModelPicker(host.ctx, {
+      ui: host.ui, Dialog: host.dialog, rpc, repaint: () => {},
+    })
+    controller.open({ codebuddyId: "m", onPick: () => {} })
+    await Promise.resolve()
+    await Promise.resolve()
+
+    const view = { Memo: (_k: string, _v: any, build: () => any) => build() }
+    const tree = host.spec().render(view)
+    const list = findNodes(tree, (n: any) => n.kind === "virtualList")[0]
+    expect(list.props.count).toBe(11288)
+
+    // The 250ms watchdog fires when render does unbounded work. Render must use the
+    // cached results snapshot, so reading the live editor text during render would
+    // mean it is recomputing the whole search ~31 times per frame. Make Text() throw
+    // to prove render does not touch it.
+    let renderTriedEditor = false
+    const originalText = host.editor.Text
+    host.editor.Text = function () {
+      renderTriedEditor = true
+      return originalText.call(this)
+    }
+    for (let i = 0; i < 5; i++) host.spec().render(view)
+    expect(renderTriedEditor).toBe(false)
+  })
+
+  it("recomputes results once per keystroke via the editor Changed signal", async () => {
+    const host = fakeHost()
+    const rpc = async () => ({ catalogStatus: "ok", providers })
+    const controller = picker.registerModelPicker(host.ctx, {
+      ui: host.ui, Dialog: host.dialog, rpc, repaint: () => {},
+    })
+    controller.open({ codebuddyId: "m", onPick: () => {} })
+    await Promise.resolve()
+    await Promise.resolve()
+
+    const view = { Memo: (_k: string, _v: any, build: () => any) => build() }
+    const before = findNodes(host.spec().render(view), (n: any) => n.kind === "virtualList")[0].props.count
+    // Simulate typing "gpt" into the editor, then the Changed signal firing once.
+    host.editor.SetText("gpt")
+    host.fireChanged()
+    const after = findNodes(host.spec().render(view), (n: any) => n.kind === "virtualList")[0].props.count
+    expect(before).toBe(4)
+    expect(after).toBe(3)
+    expect(after).toBeLessThan(before)
   })
 
   it("does not throw when opened before the catalog has loaded", async () => {

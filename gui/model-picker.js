@@ -30,7 +30,8 @@ function createModelIndex(providers) {
     }
   }
   const byName = (a, b) =>
-    a.providerName.localeCompare(b.providerName) || (a.model < b.model ? -1 : a.model > b.model ? 1 : 0)
+    (a.providerName < b.providerName ? -1 : a.providerName > b.providerName ? 1 : 0) ||
+    (a.model < b.model ? -1 : a.model > b.model ? 1 : 0)
   const sorted = [...items].sort(byName)
 
   function all() {
@@ -89,9 +90,11 @@ function registerModelPicker(ctx, deps) {
   // content and typing into it would not register.
   const editor = ctx.CreateEditor("")
 
-  // The dialog can be opened before the catalog RPC has resolved (or after it
-  // failed), so never assume the index exists — render an empty list instead.
-  const resultsFor = () => (editor && index ? index.search(editor.Text()) : results)
+  // Render reads only the cached results snapshot. Recomputing the search in
+  // render would run it ~31 times per frame (count + rowKey + renderRow for each
+  // visible row) and blow the host's 250ms watchdog on an 11k-item catalog. The
+  // search runs exactly once per keystroke in the editor.Changed handler below.
+  const resultsFor = () => results
 
   if (editor.Changed && typeof editor.Changed.Connect === "function") {
     editor.Changed.Connect(() => {
