@@ -85,7 +85,9 @@ function registerModelPicker(ctx, deps) {
   let onPick = null
   let currentId = ""
 
-  const resultsFor = () => (editor ? index.search(editor.Text()) : results)
+  // The dialog can be opened before the catalog RPC has resolved (or after it
+  // failed), so never assume the index exists — render an empty list instead.
+  const resultsFor = () => (editor && index ? index.search(editor.Text()) : results)
 
   const onEditorChanged = () => {
     results = index ? index.search(editor.Text()) : []
@@ -130,6 +132,9 @@ function registerModelPicker(ctx, deps) {
     version += 1
     repaint()
     Dialog.Open("model-picker")
+    // Share the catalog load with the settings page: a failed or still-pending
+    // load must not block opening the dialog, but a successful one fills it in.
+    void load().catch(() => {})
   }
 
   ctx.AddDialog({

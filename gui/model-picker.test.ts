@@ -58,3 +58,52 @@ describe("createModelIndex", () => {
     expect(index.search("")).toEqual(index.all())
   })
 })
+
+describe("registerModelPicker", () => {
+  function fakeHost() {
+    const node = (kind: string, props: any, children: any[] = []) => ({ kind, props, children })
+    const ui: any = {
+      col: (p: any, c: any[]) => node("col", p, c),
+      row: (p: any, c: any[]) => node("row", p, c),
+      box: (p: any) => node("box", p),
+      text: (content: any, p: any) => node("text", { content, ...p }),
+      dialogHeader: (p: any) => node("dialogHeader", p),
+      textInput: (p: any) => node("textInput", p),
+      virtualList: (p: any) => node("virtualList", p),
+    }
+    let opened = false
+    const dialog = {
+      Open: () => { opened = true },
+      Close: () => { opened = false },
+      isOpen: () => opened,
+    }
+    let spec: any
+    const ctx = {
+      CreateEditor: () => {
+        let text = ""
+        return { Text: () => text, SetText: (v: string) => { text = v }, Changed: { Connect: () => ({ Disconnect() {} }) } }
+      },
+      AddDialog: (s: any) => { spec = s },
+    }
+    return { ui, dialog, ctx, spec: () => spec }
+  }
+
+  it("does not throw when opened before the catalog has loaded", async () => {
+    const host = fakeHost()
+    let resolveRpc: (v: any) => void = () => {}
+    const rpc = () => new Promise<any>((resolve) => { resolveRpc = resolve })
+    const controller = picker.registerModelPicker(host.ctx, {
+      ui: host.ui, Dialog: host.dialog, rpc, repaint: () => {},
+    })
+    // Open before load() resolves — index is still null.
+    controller.open({ codebuddyId: "gpt-5.4", onPick: () => {} })
+    const view = { Memo: (_k: string, _v: any, build: () => any) => build() }
+    expect(() => host.spec().render(view)).not.toThrow()
+    const tree = host.spec().render(view)
+    expect(tree).toBeTruthy()
+    // Resolve the catalog; the picker should now render real rows.
+    resolveRpc({ catalogStatus: "ok", supportedCatalogVersion: "v9", catalogVersion: "v9", providers })
+    await Promise.resolve()
+    expect(() => host.spec().render(view)).not.toThrow()
+  })
+})
