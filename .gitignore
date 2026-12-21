@@ -9,5 +9,6 @@ codebuddy-quota.json
 
 # superpowers sdd scratch
 .superpowers-sdd/
+.superpowers/
 # local notes, plans and experiments stay untracked
 docs/
