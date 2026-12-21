@@ -93,34 +93,6 @@ function accountSummary(info) {
   return text.length > 80 ? `${text.slice(0, 79)}…` : text
 }
 
-const OFFICIAL_PROVIDERS = [
-  "deepseek", "google", "minimax-cn", "moonshotai", "openai", "stepfun",
-  "tencent-token-plan", "tencent-tokenhub", "xai", "xiaomi", "zhipuai",
-  "anthropic", "alibaba", "meta", "mistral", "nvidia",
-]
-
-/** Kept until Task 5 removes the old Dialog.SelectAsync picker. */
-function allowedProviders(extra) {
-  return new Set([...OFFICIAL_PROVIDERS, ...(extra || [])])
-}
-
-/** Kept until Task 5 replaces the picker with the indexed dialog. */
-function toSearchOptions(providers, allowed) {
-  const out = []
-  for (const provider of providers || []) {
-    if (allowed && !allowed.has(provider.id)) continue
-    for (const model of provider.models || []) {
-      out.push({
-        label: model.id,
-        value: JSON.stringify({ provider: provider.id, model: model.id }),
-        description: provider.id,
-        group: provider.id,
-      })
-    }
-  }
-  return out
-}
-
 /**
  * Bucket the settings models by their models.dev vendor display name. Models
  * without a mapping have no vendor and go into a trailing "未映射" group; a
@@ -154,8 +126,5 @@ module.exports = {
   parseInterval,
   accountsForSite,
   accountSummary,
-  OFFICIAL_PROVIDERS,
-  allowedProviders,
-  toSearchOptions,
   groupModels,
 }

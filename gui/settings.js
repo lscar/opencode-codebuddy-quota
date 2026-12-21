@@ -3,12 +3,12 @@
 
 const {
   makeConfigQueue, toChineseError, applyWriteResult, accountActionOptions, intervalOptions, parseInterval,
-  accountsForSite, accountSummary, allowedProviders, toSearchOptions,
+  accountsForSite, accountSummary, groupModels,
 } = require("./settings-logic.js")
 const { errorText } = require("./rpc.js")
 
 function registerSettings(ctx, deps) {
-  const { ui, rpc, Dialog, store } = deps
+  const { ui, rpc, Dialog, store, modelPicker } = deps
   const queueConfig = makeConfigQueue()
 
   // Page state; read inside buildPage, repainted via deps.repaint() on change.
@@ -19,7 +19,9 @@ function registerSettings(ctx, deps) {
   let sitesLoaded = false
   let accountError = null
   let models = []
-  let options = []
+  let catalogStatus = "unreadable"
+  let supportedCatalogVersion = "v9"
+  let catalogVersion = null
   let expanded = null
   let done = {}
   let error = null
@@ -51,8 +53,10 @@ function registerSettings(ctx, deps) {
   }
 
   const loadProviders = async () => {
-    const r = await rpc("listModelsDev", {})
-    options = toSearchOptions((r && r.providers) || [], allowedProviders((r && r.usedProviders) || []))
+    const state = await modelPicker.load()
+    catalogStatus = (state && state.catalogStatus) || "unreadable"
+    supportedCatalogVersion = (state && state.supportedCatalogVersion) || "v9"
+    catalogVersion = state ? state.catalogVersion : null
     deps.repaint()
   }
 
@@ -208,39 +212,23 @@ function registerSettings(ctx, deps) {
     }
   }
 
-  const pickMapping = async (id) => {
-    if (options.length === 0) {
-      try {
-        await loadProviders()
-      } catch {
-        setError("目录加载失败，请重试")
-        return
-      }
-    }
-    const value = await Dialog.SelectAsync({
-      title: `选择映射 · ${id}`,
-      placeholder: "输入厂商或模型前缀…",
-      options,
+  const pickMapping = (id) => {
+    modelPicker.open({
+      codebuddyId: id,
+      onPick: async ({ provider, model }) => {
+        if (typeof provider !== "string" || typeof model !== "string" || !provider || !model) return
+        const r = await queueConfig(() => rpc("setModelMapping", { codebuddyId: id, provider, model }))
+        if (r && r.ok) {
+          done = { ...done, [id]: `${provider}/${model}` }
+          models = models.map((x) => (x.id === id ? { ...x, mapped: true } : x))
+          expanded = null
+          error = null
+        } else {
+          error = toChineseError(r && r.error, "无法保存映射")
+        }
+        deps.repaint()
+      },
     })
-    if (!value) return
-    let picked
-    try {
-      picked = JSON.parse(value)
-    } catch {
-      setError("映射选项无效，请重试")
-      return
-    }
-    if (!picked || typeof picked.provider !== "string" || typeof picked.model !== "string") return
-    const r = await queueConfig(() => rpc("setModelMapping", { codebuddyId: id, provider: picked.provider, model: picked.model }))
-    if (r && r.ok) {
-      done = { ...done, [id]: `${picked.provider}/${picked.model}` }
-      models = models.map((x) => (x.id === id ? { ...x, mapped: true } : x))
-      expanded = null
-      error = null
-    } else {
-      error = toChineseError(r && r.error, "无法保存映射")
-    }
-    deps.repaint()
   }
 
   // --- view ---
@@ -301,53 +289,72 @@ function registerSettings(ctx, deps) {
     return section("accounts", "账号", rows)
   }
 
+  const modelRow = (m) => {
+    const pending = pendingModel === m.id
+    const title = `${m.id}${done[m.id] ? ` · 已配 ${done[m.id]}` : (m.mapped ? " · 已映射" : "")}`
+    const controls = [
+      ui.switch({
+        key: "show",
+        label: `显示 ${m.id}`,
+        checked: !m.excluded,
+        disabled: pending,
+        onChange: (e) => { void guard(() => writeExcluded(m, !(e && e.checked)), "无法保存过滤开关") },
+      }),
+    ]
+    if (pending) controls.push(ui.text("保存中…", { key: "saving", size: 11, color: "text-weaker" }))
+    controls.push(ui.button({
+      key: "mapping",
+      text: expanded === m.id ? "收起" : "编辑映射",
+      variant: "neutral",
+      onPress: () => { expanded = expanded === m.id ? null : m.id; deps.repaint() },
+    }))
+    const rows = [ui.settingsRow(
+      {
+        key: `model:${m.id}`,
+        id: `codebuddy-quota-model-${m.id}`,
+        title,
+        description: m.excluded ? "已过滤：该模型不会加入本地 provider" : undefined,
+      },
+      ui.row({ key: "controls", gap: 8, align: "center" }, controls),
+    )]
+    if (expanded === m.id) {
+      rows.push(ui.settingsRow(
+        {
+          key: `mapping:${m.id}`,
+          id: `codebuddy-quota-mapping-${m.id}`,
+          title: `选择映射 · ${m.id}`,
+          description: pending ? "正在保存过滤设置…" : "按厂商名或模型名前缀搜索；所有模型均可编辑",
+        },
+        ui.button({ key: "open", text: "打开搜索…", variant: "contrast", onPress: () => { void guard(() => pickMapping(m.id), "无法保存映射") } }),
+      ))
+    }
+    return rows
+  }
+
   const mappingSection = () => {
-    const rows = [ui.settingsRow({ key: "about", id: "codebuddy-quota-models-about", title: "关于模型", description: "上游下发的可用模型都会列在这里；关掉某个模型，它就不会出现在模型选择器里。" })]
+    const rows = []
+    if (catalogStatus !== "ok") {
+      rows.push(ui.col(
+        { key: "catalog-warning", id: "codebuddy-quota-catalog-warning", gap: 3, px: 12, py: 10, radius: 9, mb: 8 },
+        [
+          ui.text("模型目录版本不兼容：插件不支持该版本", { key: "title", size: 12, weight: "semibold", color: "status-warning" }),
+          ui.text(
+            `插件不支持该版本：插件支持的数据版本 ${supportedCatalogVersion}，当前加载的数据版本 ${catalogVersion || "未知/缺失"}，请升级 OpenCode Desktop 后重试`,
+            { key: "body", size: 11, color: "text-weak" },
+          ),
+        ],
+      ))
+    }
+    rows.push(ui.settingsRow({ key: "about", id: "codebuddy-quota-models-about", title: "关于模型", description: "上游下发的可用模型都会列在这里；关掉某个模型，它就不会出现在模型选择器里。" }))
     if (models.length === 0) {
       rows.push(ui.settingsRow(
         { key: "empty", id: "codebuddy-quota-models-empty", title: "没有可用模型", description: "上游模型在打开额度弹窗时加载；若刚登录，先打开一次弹窗，再点此刷新列表" },
         ui.button({ key: "reload", text: "刷新列表", variant: "neutral", onPress: () => { void loadModels() } }),
       ))
     }
-    for (const m of models) {
-      const pending = pendingModel === m.id
-      const title = `${m.id}${done[m.id] ? ` · 已配 ${done[m.id]}` : (m.mapped ? " · 已映射" : "")}`
-      const controls = [
-        ui.switch({
-          key: "show",
-          label: `显示 ${m.id}`,
-          checked: !m.excluded,
-          disabled: pending,
-          onChange: (e) => { void guard(() => writeExcluded(m, !(e && e.checked)), "无法保存过滤开关") },
-        }),
-      ]
-      if (pending) controls.push(ui.text("保存中…", { key: "saving", size: 11, color: "text-weaker" }))
-      controls.push(ui.button({
-        key: "mapping",
-        text: expanded === m.id ? "收起" : "编辑映射",
-        variant: "neutral",
-        onPress: () => { expanded = expanded === m.id ? null : m.id; deps.repaint() },
-      }))
-      rows.push(ui.settingsRow(
-        {
-          key: `model:${m.id}`,
-          id: `codebuddy-quota-model-${m.id}`,
-          title,
-          description: m.excluded ? "已过滤：该模型不会加入本地 provider" : undefined,
-        },
-        ui.row({ key: "controls", gap: 8, align: "center" }, controls),
-      ))
-      if (expanded === m.id) {
-        rows.push(ui.settingsRow(
-          {
-            key: `mapping:${m.id}`,
-            id: `codebuddy-quota-mapping-${m.id}`,
-            title: `选择映射 · ${m.id}`,
-            description: pending ? "正在保存过滤设置…" : "按厂商名或模型名前缀搜索；所有模型均可编辑",
-          },
-          ui.button({ key: "open", text: "打开搜索…", variant: "contrast", onPress: () => { void guard(() => pickMapping(m.id), "无法保存映射") } }),
-        ))
-      }
+    for (const group of groupModels(models)) {
+      rows.push(ui.text(group.name, { key: `group:${group.name}`, size: 12, weight: "semibold", color: "text-weak", mt: 10 }))
+      for (const m of group.models) rows.push(...modelRow(m))
     }
     return section("models", "模型", rows)
   }
@@ -369,6 +376,7 @@ function registerSettings(ctx, deps) {
     minutes, overwrite ? 1 : 0, autoCheckin ? 1 : 0, sitesLoaded ? 1 : 0, accountError || "", error || "",
     sites.map((s) => `${s.site}:${s.available ? 1 : 0}:${s.activeId || ""}:${(s.accounts || []).map((a) => `${a.id}=${a.label}`).join(",")}`).join(";"),
     models.map((m) => `${m.id}:${m.excluded ? 1 : 0}:${m.mapped ? 1 : 0}:${done[m.id] || ""}`).join(";"),
+    catalogStatus, supportedCatalogVersion, catalogVersion || "",
     expanded || "", pendingModel || "",
   ].join("|")
 

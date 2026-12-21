@@ -9,6 +9,7 @@ const { makeRpc } = require("./rpc.js")
 const { createQuotaStore, DEFAULT_REFRESH_MINUTES } = require("./store.js")
 const { registerDialog } = require("./dialog.js")
 const { registerSettings } = require("./settings.js")
+const { registerModelPicker } = require("./model-picker.js")
 
 const NAVY = ui.hex("#0d1117")
 const TRACK = ui.hex("#7f899c59") // rgba(127,137,156,.35)
@@ -86,6 +87,8 @@ module.exports = plugin.defineWindow((ctx) => {
     onStoreChange: (listener) => store.subscribe(listener),
   })
 
+  const modelPicker = registerModelPicker(ctx, { ui, Dialog, rpc, repaint })
+
   registerSettings(ctx, {
     ui,
     rpc,
@@ -93,6 +96,7 @@ module.exports = plugin.defineWindow((ctx) => {
     store,
     changed,
     repaint,
+    modelPicker,
     onRefreshMinutes: () => { armTimer() },
   })
 

@@ -25,6 +25,8 @@ function makeHost(rpcImpl: (method: string, input: AnyRecord) => Promise<AnyReco
     iconButton: (p: AnyRecord) => node("iconButton", p, []),
     switch: (p: AnyRecord) => node("switch", p, []),
     select: (p: AnyRecord) => node("select", p, []),
+    textInput: (p: AnyRecord) => node("textInput", p, []),
+    virtualList: (p: AnyRecord) => node("virtualList", p, []),
     divider: (p?: AnyRecord) => node("divider", p || {}, []),
     settingsRow: (p: AnyRecord, control?: AnyRecord) => node("settingsRow", p, control ? [control] : []),
     dialogHeader: (p: AnyRecord) => node("dialogHeader", p, []),
@@ -49,6 +51,7 @@ function makeHost(rpcImpl: (method: string, input: AnyRecord) => Promise<AnyReco
     AlertAsync: async () => {},
     PromptAsync: async () => "renamed",
     SelectAsync: async () => null,
+    Close: () => { dialog.opened = null },
   }
   const storeService = { Memory: (name: string, initial: any) => {
     let value = initial
@@ -71,6 +74,14 @@ function makeHost(rpcImpl: (method: string, input: AnyRecord) => Promise<AnyReco
       Version: () => signalVersion,
       Connect: () => ({ Disconnect() {}, Connected: true }),
     }),
+    CreateEditor: () => {
+      let text = ""
+      return {
+        Text: () => text,
+        SetText: (v: string) => { text = v },
+        Changed: { Connect: () => ({ Disconnect() {} }) },
+      }
+    },
     GetService: (name: string) => ({ Server: server, Dialog: dialog, Store: storeService, Composer: composer } as AnyRecord)[name],
     services: { Server: server, Dialog: dialog, Store: storeService, Composer: composer },
     Disposing: { Connect: () => ({ Disconnect() {}, Connected: true }) },
@@ -123,16 +134,27 @@ const quotaBody = {
   checkin: { site: "cn", active: true, checkedInToday: false, pending: true, credit: null, fetchedAt: null, stale: false, error: null },
 }
 
-function defaultRpc() {
+function defaultRpc(catalogOverride?: AnyRecord, modelsOverride?: AnyRecord[]) {
   const calls: string[] = []
+  const catalog = catalogOverride ?? {
+    catalogStatus: "ok",
+    supportedCatalogVersion: "v9",
+    catalogVersion: "v9（2.6.6）",
+    providers: [
+      { id: "deepseek", name: "DeepSeek", models: [{ id: "deepseek-chat", name: "Chat" }] },
+      { id: "openai", name: "OpenAI", models: [{ id: "gpt-5.4", name: "GPT 5.4" }, { id: "gpt-6-sol", name: "GPT 6 Sol" }] },
+    ],
+  }
   const rpcImpl = async (method: string, input: AnyRecord): Promise<AnyRecord> => {
     calls.push(`${method}:${JSON.stringify(input || {})}`)
     switch (method) {
       case "read": return { ...quotaBody, site: input.site || "cn" }
       case "config": return { refreshMinutes: 10, overwrite_config: false, auto_checkin: true }
       case "listAccounts": return { sites: quotaBody.sites }
-      case "listModels": return { models: [{ id: "gpt-5.4", name: "GPT", mapped: true, excluded: false }] }
-      case "listModelsDev": return { usedProviders: ["deepseek"], providers: [{ id: "deepseek", models: [{ id: "deepseek-chat", name: "Chat" }] }] }
+      case "listModels": return { models: modelsOverride ?? [
+        { id: "gpt-5.4", name: "GPT", mapped: true, excluded: false, provider: "openai", providerName: "OpenAI" },
+      ] }
+      case "listModelsDev": return catalog
       case "setConfig": return { ok: true, refreshMinutes: input.refreshMinutes ?? 10, overwrite_config: input.overwrite_config ?? false, auto_checkin: input.auto_checkin ?? true, error: null }
       case "setModelExcluded": return { ok: true, error: null }
       case "setModelMapping": return { ok: true, error: null }
@@ -175,8 +197,10 @@ describe("gui plugin smoke (CommonJS init/dialog/settings)", () => {
     const half = loadInit(host)
     expect(half).toEqual({ half: "window" })
     const kinds = host.contributions.map((c) => c.kind)
-    expect(kinds).toEqual(["dialog", "settingsPage", "slot"])
-    const dialog = host.contributions.find((c) => c.kind === "dialog")!.spec
+    expect(kinds).toEqual(["dialog", "dialog", "settingsPage", "slot"])
+    const picker = host.contributions.find((c) => c.kind === "dialog" && c.spec.id === "model-picker")!.spec
+    expect(picker.title).toBe("选择映射")
+    const dialog = host.contributions.find((c) => c.kind === "dialog" && c.spec.id === "quota")!.spec
     expect(dialog.id).toBe("quota")
     const settings = host.contributions.find((c) => c.kind === "settingsPage")!.spec
     expect(settings.id).toBe("codebuddy-quota")
@@ -366,13 +390,46 @@ describe("gui plugin smoke (CommonJS init/dialog/settings)", () => {
     expect(calls.some((c) => c.startsWith("removeAccount:") && c.includes('"cn:u2"'))).toBe(true)
   })
 
-  it("editing a mapping opens the catalog picker with searchable options and saves the pair", async () => {
+  it("warns when the loaded catalog version is unsupported", async () => {
+    const { rpcImpl } = defaultRpc({
+      catalogStatus: "version-mismatch",
+      supportedCatalogVersion: "v9",
+      catalogVersion: "v4（2.6.6）",
+      providers: [],
+    })
+    const host = makeHost(rpcImpl)
+    loadInit(host)
+    await wait()
+    const settings = host.contributions.find((c) => c.kind === "settingsPage")!.spec
+    const root = settings.render(host.view, {})
+    const texts = findNodes(root, (n) => n.kind === "text").map((n) => String(n.props.content ?? ""))
+    const warning = texts.find((t) => t.includes("插件不支持该版本") && t.includes("v9") && t.includes("v4（2.6.6）"))
+    expect(warning).toBeTruthy()
+  })
+
+  it("renders model groups by vendor with the unmapped group last", async () => {
+    const { rpcImpl } = defaultRpc(undefined, [
+      { id: "gpt-5.4", name: "GPT", mapped: true, excluded: false, provider: "openai", providerName: "OpenAI" },
+      { id: "glm-5.3", name: "GLM", mapped: false, excluded: false, provider: null, providerName: null },
+    ])
+    const host = makeHost(rpcImpl)
+    loadInit(host)
+    await wait()
+    const settings = host.contributions.find((c) => c.kind === "settingsPage")!.spec
+    const root = settings.render(host.view, {})
+    const texts = findNodes(root, (n) => n.kind === "text").map((n) => String(n.props.content ?? ""))
+    expect(texts).toContain("OpenAI")
+    expect(texts).toContain("未映射")
+    expect(texts.indexOf("未映射")).toBeGreaterThan(texts.indexOf("OpenAI"))
+  })
+
+  it("uses the indexed picker instead of Dialog.SelectAsync and saves the chosen pair", async () => {
     const { rpcImpl, calls } = defaultRpc()
     const host = makeHost(rpcImpl)
-    const selects: AnyRecord[] = []
+    let selectCalls = 0
     host.dialog.SelectAsync = async (opts: AnyRecord) => {
-      selects.push(opts)
-      return JSON.stringify({ provider: "deepseek", model: "deepseek-chat" })
+      selectCalls += 1
+      return null
     }
     loadInit(host)
     await wait()
@@ -382,20 +439,24 @@ describe("gui plugin smoke (CommonJS init/dialog/settings)", () => {
     await editBtn.props.onPress()
     root = settings.render(host.view, {})
     const openBtn = findNodes(root, (n) => n.kind === "button" && n.props.text === "打开搜索…")[0]
-    expect(openBtn).toBeTruthy()
     await openBtn.props.onPress()
     await wait()
-    expect(selects).toHaveLength(1)
-    expect(selects[0].title).toContain("选择映射 · gpt-5.4")
-    expect(selects[0].placeholder).toContain("输入厂商或模型前缀")
-    expect(JSON.parse(selects[0].options[0].value)).toEqual({ provider: "deepseek", model: "deepseek-chat" })
+    expect(selectCalls).toBe(0)
+    expect(host.dialog.opened).toBe("model-picker")
+
+    // Drive the picker's virtual list: first row is DeepSeek/deepseek-chat.
+    const pickerSpec = host.contributions.find((c) => c.kind === "dialog" && c.spec.id === "model-picker")!.spec
+    const pickerRoot = pickerSpec.render(host.view, {})
+    const list = findNodes(pickerRoot, (n) => n.kind === "virtualList")[0]
+    expect(list).toBeTruthy()
+    const row = list.props.renderRow(0)
+    const pressable = findNodes(row, (n) => n.props && typeof n.props.onPress === "function")[0]
+    expect(pressable).toBeTruthy()
+    await pressable.props.onPress()
     const call = calls.find((c) => c.startsWith("setModelMapping:"))!
     expect(JSON.parse(call.slice(call.indexOf(":", "setModelMapping".length) + 1))).toEqual({
       codebuddyId: "gpt-5.4", provider: "deepseek", model: "deepseek-chat",
     })
-    root = settings.render(host.view, {})
-    const titles = findNodes(root, (n) => n.kind === "settingsRow").map((n) => String(n.props.title))
-    expect(titles.some((t) => t.includes("已配 deepseek/deepseek-chat"))).toBe(true)
   })
 
   it("changing the refresh interval sends setConfig with only refreshMinutes", async () => {
