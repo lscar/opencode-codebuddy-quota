@@ -185,17 +185,18 @@ describe("gui/settings-logic.js", () => {
     expect(settingsLogic.accountSummary(sites[1])).toBe("未登录")
   })
 
-  it("flattens the catalog into grouped search options parseable back to provider+model", () => {
-    const providers = [
-      { id: "deepseek", models: [{ id: "deepseek-chat", name: "DeepSeek Chat" }] },
-      { id: "openrouter", models: [{ id: "x/y", name: "Y" }] },
+  it("groups models by vendor display name with the unmapped group last", () => {
+    const models = [
+      { id: "b", provider: "deepseek", providerName: "DeepSeek", mapped: true },
+      { id: "a", provider: "deepseek", providerName: "DeepSeek", mapped: true },
+      { id: "g", provider: "openai", providerName: "OpenAI", mapped: true },
+      { id: "z", provider: null, providerName: null, mapped: false },
     ]
-    const opts = settingsLogic.toSearchOptions(providers, settingsLogic.allowedProviders([]))
-    expect(opts).toHaveLength(1)
-    expect(opts[0].group).toBe("deepseek")
-    expect(JSON.parse(opts[0].value)).toEqual({ provider: "deepseek", model: "deepseek-chat" })
-    const extra = settingsLogic.toSearchOptions(providers, settingsLogic.allowedProviders(["openrouter"]))
-    expect(extra).toHaveLength(2)
+    const groups = settingsLogic.groupModels(models)
+    expect(groups.map((g: any) => g.name)).toEqual(["DeepSeek", "OpenAI", "未映射"])
+    expect(groups[0].models.map((m: any) => m.id)).toEqual(["a", "b"])
+    expect(groups[2].unmapped).toBe(true)
+    expect(groups[2].models.map((m: any) => m.id)).toEqual(["z"])
   })
 
   it("serialises config writes and keeps going after a rejection", async () => {

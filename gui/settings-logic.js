@@ -99,16 +99,12 @@ const OFFICIAL_PROVIDERS = [
   "anthropic", "alibaba", "meta", "mistral", "nvidia",
 ]
 
-/** The providers to show: the official set unioned with any the user already uses. */
+/** Kept until Task 5 removes the old Dialog.SelectAsync picker. */
 function allowedProviders(extra) {
   return new Set([...OFFICIAL_PROVIDERS, ...(extra || [])])
 }
 
-/**
- * Flatten the models.dev catalog into Dialog.SelectAsync options. `label` and
- * `description` are the model id and provider id (the host searches both);
- * `value` is the JSON string the caller parses back into `{ provider, model }`.
- */
+/** Kept until Task 5 replaces the picker with the indexed dialog. */
 function toSearchOptions(providers, allowed) {
   const out = []
   for (const provider of providers || []) {
@@ -125,6 +121,30 @@ function toSearchOptions(providers, allowed) {
   return out
 }
 
+/**
+ * Bucket the settings models by their models.dev vendor display name. Models
+ * without a mapping have no vendor and go into a trailing "未映射" group; a
+ * trailing group keeps the mapped vendors together for quick scanning.
+ */
+function groupModels(models) {
+  const groups = new Map()
+  for (const m of models || []) {
+    const name = m.providerName || "未映射"
+    let group = groups.get(name)
+    if (!group) {
+      group = { name, models: [], unmapped: name === "未映射" }
+      groups.set(name, group)
+    }
+    group.models.push(m)
+  }
+  const out = [...groups.values()]
+  const unmapped = out.filter((g) => g.unmapped)
+  const mapped = out.filter((g) => !g.unmapped)
+  mapped.sort((a, b) => a.name.localeCompare(b.name))
+  for (const group of out) group.models.sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))
+  return [...mapped, ...unmapped]
+}
+
 module.exports = {
   makeConfigQueue,
   toChineseError,
@@ -137,4 +157,5 @@ module.exports = {
   OFFICIAL_PROVIDERS,
   allowedProviders,
   toSearchOptions,
+  groupModels,
 }
