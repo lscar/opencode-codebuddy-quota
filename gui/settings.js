@@ -23,6 +23,7 @@ function registerSettings(ctx, deps) {
   let supportedCatalogVersion = "v9"
   let catalogVersion = null
   let expanded = null
+  let openGroups = new Set()
   let done = {}
   let error = null
   let pendingModel = null
@@ -353,8 +354,21 @@ function registerSettings(ctx, deps) {
       ))
     }
     for (const group of groupModels(models)) {
-      rows.push(ui.text(group.name, { key: `group:${group.name}`, size: 12, weight: "semibold", color: "text-weak", mt: 10 }))
-      for (const m of group.models) rows.push(...modelRow(m))
+      const isOpen = openGroups.has(group.name)
+      rows.push(ui.collapsible(
+        {
+          key: `group:${group.name}`,
+          title: `${group.name}（${group.models.length}）`,
+          open: isOpen,
+          arrow: "after-title",
+          onToggle: (e) => {
+            if (e && e.open) openGroups.add(group.name)
+            else openGroups.delete(group.name)
+            deps.repaint()
+          },
+        },
+        group.models.flatMap((m) => modelRow(m)),
+      ))
     }
     return section("models", "模型", rows)
   }

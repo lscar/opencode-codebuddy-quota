@@ -25,7 +25,8 @@ function makeHost(rpcImpl: (method: string, input: AnyRecord) => Promise<AnyReco
     iconButton: (p: AnyRecord) => node("iconButton", p, []),
     switch: (p: AnyRecord) => node("switch", p, []),
     select: (p: AnyRecord) => node("select", p, []),
-    textInput: (p: AnyRecord) => node("textInput", p, []),
+    field: (p: AnyRecord) => node("field", p, []),
+    collapsible: (p: AnyRecord, c?: AnyRecord[]) => node("collapsible", p, c || []),
     virtualList: (p: AnyRecord) => node("virtualList", p, []),
     divider: (p?: AnyRecord) => node("divider", p || {}, []),
     settingsRow: (p: AnyRecord, control?: AnyRecord) => node("settingsRow", p, control ? [control] : []),
@@ -417,10 +418,17 @@ describe("gui plugin smoke (CommonJS init/dialog/settings)", () => {
     await wait()
     const settings = host.contributions.find((c) => c.kind === "settingsPage")!.spec
     const root = settings.render(host.view, {})
-    const texts = findNodes(root, (n) => n.kind === "text").map((n) => String(n.props.content ?? ""))
-    expect(texts).toContain("OpenAI")
-    expect(texts).toContain("未映射")
-    expect(texts.indexOf("未映射")).toBeGreaterThan(texts.indexOf("OpenAI"))
+    const groups = findNodes(root, (n) => n.kind === "collapsible")
+    const titles = groups.map((n) => String(n.props.title ?? ""))
+    expect(titles).toHaveLength(2)
+    expect(titles[0]).toContain("OpenAI")
+    expect(titles[1]).toContain("未映射")
+    // Toggling a group changes its controlled open state and repaints.
+    const before = groups[0].props.open
+    await groups[0].props.onToggle({ open: !before })
+    const root2 = settings.render(host.view, {})
+    const groups2 = findNodes(root2, (n) => n.kind === "collapsible")
+    expect(groups2[0].props.open).toBe(!before)
   })
 
   it("uses the indexed picker instead of Dialog.SelectAsync and saves the chosen pair", async () => {

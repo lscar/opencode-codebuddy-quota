@@ -144,7 +144,7 @@ function registerModelPicker(ctx, deps) {
       view.Memo("model-picker", version, () =>
         ui.col({ key: "picker-root", w: "full", gap: 0 }, [
           ui.dialogHeader({ key: "header", title: `选择映射 · ${currentId}`, closeLabel: "关闭" }),
-          ui.textInput({
+          ui.field({
             key: "search",
             editor,
             placeholder: "输入厂商名或模型名前缀…",

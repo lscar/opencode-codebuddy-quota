@@ -4,6 +4,13 @@ import { createRequire } from "node:module"
 const require = createRequire(import.meta.url)
 const picker = require("./model-picker.js") as Record<string, any>
 
+function findNodes(root: any, pred: (n: any) => boolean, out: any[] = []): any[] {
+  if (!root || typeof root !== "object") return out
+  if (pred(root)) out.push(root)
+  for (const child of root.children || []) if (child && typeof child === "object") findNodes(child, pred, out)
+  return out
+}
+
 const providers = [
   {
     id: "deepseek",
@@ -68,7 +75,8 @@ describe("registerModelPicker", () => {
       box: (p: any) => node("box", p),
       text: (content: any, p: any) => node("text", { content, ...p }),
       dialogHeader: (p: any) => node("dialogHeader", p),
-      textInput: (p: any) => node("textInput", p),
+      // The real host contract has ui.field, never ui.textInput.
+      field: (p: any) => node("field", p),
       virtualList: (p: any) => node("virtualList", p),
     }
     let opened = false
@@ -101,6 +109,9 @@ describe("registerModelPicker", () => {
     expect(() => host.spec().render(view)).not.toThrow()
     const tree = host.spec().render(view)
     expect(tree).toBeTruthy()
+    // The search box must use the real host node ui.field, not a nonexistent ui.textInput.
+    expect(findNodes(tree, (n: any) => n.kind === "field").length).toBe(1)
+    expect(findNodes(tree, (n: any) => n.kind === "textInput").length).toBe(0)
     // Resolve the catalog; the picker should now render real rows.
     resolveRpc({ catalogStatus: "ok", supportedCatalogVersion: "v9", catalogVersion: "v9", providers })
     await Promise.resolve()
