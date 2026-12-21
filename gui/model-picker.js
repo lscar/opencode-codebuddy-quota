@@ -1,0 +1,208 @@
+// Searchable model-mapping dialog for the settings page. The host's
+// Dialog.SelectAsync owns its own filtering over a static option list, which
+// cannot hold an index or scale to the whole models.dev catalog, so this
+// dialog keeps a compact in-memory index and renders only visible rows.
+
+const MAX_RESULTS = 2000
+
+/**
+ * Flatten the catalog payload into items with a normalized token list, once,
+ * so every keystroke only scans precomputed strings.
+ */
+function createModelIndex(providers) {
+  const items = []
+  for (const provider of providers || []) {
+    for (const model of provider.models || []) {
+      const item = {
+        provider: provider.id,
+        providerId: provider.id,
+        model: model.id,
+        modelName: model.name,
+        providerName: provider.name || provider.id,
+      }
+      item.tokens = `${item.providerName} ${item.providerId} ${item.model} ${item.modelName}`
+        .toLowerCase()
+        .split(/\s+/)
+        .filter(Boolean)
+      item.modelLower = item.model.toLowerCase()
+      item.providerLower = item.providerName.toLowerCase()
+      items.push(item)
+    }
+  }
+  const byName = (a, b) =>
+    a.providerName.localeCompare(b.providerName) || (a.model < b.model ? -1 : a.model > b.model ? 1 : 0)
+  const sorted = [...items].sort(byName)
+
+  function all() {
+    return sorted
+  }
+
+  function search(query) {
+    const q = String(query || "").toLowerCase().trim()
+    if (!q) return sorted
+    const terms = q.split(/\s+/).filter(Boolean)
+    const hits = []
+    for (const item of items) {
+      // Every term must match some token's prefix; this is a cheap prefix
+      // index rather than substring scanning, so 11k rows stay responsive.
+      let ok = true
+      for (const term of terms) {
+        if (!item.tokens.some((token) => token.startsWith(term))) {
+          ok = false
+          break
+        }
+      }
+      if (ok) hits.push(item)
+    }
+    hits.sort((a, b) => {
+      const aModel = a.modelLower.startsWith(terms[0]) ? 0 : 1
+      const bModel = b.modelLower.startsWith(terms[0]) ? 0 : 1
+      if (aModel !== bModel) return aModel - bModel
+      const aProvider = a.providerLower.startsWith(terms[0]) ? 0 : 1
+      const bProvider = b.providerLower.startsWith(terms[0]) ? 0 : 1
+      if (aProvider !== bProvider) return aProvider - bProvider
+      return byName(a, b)
+    })
+    return hits.length > MAX_RESULTS ? hits.slice(0, MAX_RESULTS) : hits
+  }
+
+  return { all, search }
+}
+
+/**
+ * Register the picker dialog. Returns a controller the settings page uses to
+ * load the catalog once and open the dialog with a per-model callback.
+ */
+function registerModelPicker(ctx, deps) {
+  const { ui, Dialog, rpc, repaint } = deps
+  let catalog = null
+  let index = null
+  let loading = null
+  let editor = null
+  let results = []
+  let version = 0
+  let scrollToIndex = 0
+  let onPick = null
+  let currentId = ""
+
+  const resultsFor = () => (editor ? index.search(editor.Text()) : results)
+
+  const onEditorChanged = () => {
+    results = index ? index.search(editor.Text()) : []
+    scrollToIndex = 0
+    version += 1
+    repaint()
+  }
+
+  const ensureEditor = () => {
+    if (editor) return
+    editor = ctx.CreateEditor("")
+    if (editor.Changed && typeof editor.Changed.Connect === "function") {
+      editor.Changed.Connect(onEditorChanged)
+    }
+  }
+
+  const load = () => {
+    if (catalog) return Promise.resolve(catalog)
+    if (loading) return loading
+    loading = rpc("listModelsDev", {})
+      .then((payload) => {
+        catalog = payload || { catalogStatus: "unreadable", providers: [] }
+        index = createModelIndex(catalog.providers)
+        results = index.all()
+        version += 1
+        repaint()
+        return catalog
+      })
+      .finally(() => {
+        loading = null
+      })
+    return loading
+  }
+
+  const open = (opts) => {
+    currentId = opts.codebuddyId || ""
+    onPick = opts.onPick
+    ensureEditor()
+    editor.SetText("")
+    results = index ? index.search("") : []
+    scrollToIndex = 0
+    version += 1
+    repaint()
+    Dialog.Open("model-picker")
+  }
+
+  ctx.AddDialog({
+    id: "model-picker",
+    title: "选择映射",
+    render: (view) =>
+      view.Memo("model-picker", version, () =>
+        ui.col({ key: "picker-root", w: "full", gap: 0 }, [
+          ui.dialogHeader({ key: "header", title: `选择映射 · ${currentId}`, closeLabel: "关闭" }),
+          ui.textInput({
+            key: "search",
+            editor,
+            placeholder: "输入厂商名或模型名前缀…",
+            icon: "search",
+            focusDown: "results",
+          }),
+          ui.text(
+            `${resultsFor().length} 个结果 · 全部 ${index ? index.all().length : 0} 个模型`,
+            { key: "count", size: 11, color: "text-weaker", mt: 4, mb: 6 },
+          ),
+          ui.virtualList({
+            key: "results",
+            count: resultsFor().length,
+            estimatedRowHeight: 34,
+            version,
+            rowKey: (i) => resultsFor()[i] ? `${resultsFor()[i].providerId}/${resultsFor()[i].model}` : `row-${i}`,
+            scrollToIndex,
+            renderRow: (i) => {
+              const item = resultsFor()[i]
+              if (!item) return ui.box({ key: `empty-${i}` }, [])
+              const chosen = { provider: item.providerId, model: item.model }
+              return ui.row(
+                {
+                  key: `row-${item.providerId}-${item.model}`,
+                  w: "full",
+                  gap: 8,
+                  align: "center",
+                  px: 8,
+                  py: 6,
+                  hover: "surface-hover",
+                  onPress: () => {
+                    const cb = onPick
+                    onPick = null
+                    Dialog.Close("model-picker")
+                    if (cb) cb(chosen)
+                  },
+                },
+                [
+                  ui.text(item.providerId, { key: "pv", size: 10, color: "text-weak" }),
+                  ui.text(item.model, { key: "model", size: 12, weight: "semibold", color: "text-strong" }),
+                  ui.text(item.providerName, { key: "vendor", size: 11, color: "text-weaker" }),
+                ],
+              )
+            },
+          }),
+        ]),
+      ),
+    onDismiss: () => {
+      onPick = null
+      if (editor) editor.SetText("")
+    },
+  })
+
+  return {
+    load,
+    state: () => catalog,
+    open,
+    // Allow the settings page to wire the editor signal once the editor exists.
+    refresh: () => {
+      version += 1
+      repaint()
+    },
+  }
+}
+
+module.exports = { createModelIndex, registerModelPicker }
