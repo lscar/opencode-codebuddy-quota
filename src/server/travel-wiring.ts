@@ -1,12 +1,13 @@
 import type { AccountRef } from "./checkin-all"
 import { localDate } from "./checkin-record"
-import { isTravelled, markTravelled, readTravelRecord } from "./travel-record"
+import { isTravelledToday, markTravelled, readTravelRecord } from "./travel-record"
 import { createTravelScheduler } from "./travel-schedule"
 import {
   claimTravel,
   departTravel,
   getBuddyInfo,
   getTravelStatus,
+  isTravelBusinessReject,
   type BuddyInfoResult,
   type TravelStatusInfo,
 } from "./travel"
@@ -63,7 +64,22 @@ export function createTravelWiring(deps: TravelWiringDeps): TravelWiring {
       // Without a record_id the claim endpoint rejects with 403 and drops the
       // timer; treat it as done and let the next startup reconcile.
       if (st.recordId <= 0) return "done"
-      await claim(auth, st.recordId)
+      try {
+        await claim(auth, st.recordId)
+      } catch (error) {
+        // Another device claimed between the status check and our claim: the
+        // trip is done. Record it as claimed and stay quiet, matching the
+        // startup path's handling of business rejections.
+        if (!isTravelBusinessReject(error)) throw error
+        try {
+          deps.markClaimed(accountId, localDate(now()), { recordId: st.recordId })
+        } catch (writeErr) {
+          deps.log(`本地记录写入失败 [${accountId}]: ${String((writeErr as Error)?.message ?? writeErr)}`)
+        }
+        scheduler.cancel(accountId)
+        deps.onChange?.()
+        return "done"
+      }
       // Persist with the claim-time date, not a startup-captured one, so a
       // claim just after midnight is not attributed to the previous day.
       try {
@@ -102,7 +118,10 @@ export function createTravelWiring(deps: TravelWiringDeps): TravelWiring {
       travelStatus,
       depart: deps.depart ?? ((auth: SiteAuth, locationId: number) => departTravel({ auth, locationId })),
       claim,
-      isTravelled: (accountId: string, date: string) => isTravelled(readTravelRecord(), accountId, date),
+      // Structured entries (departed/traveling) must also count as "already
+      // departed today" — the legacy string-only guard would re-depart after
+      // markTraveling overwrote the date string with an object.
+      isTravelled: (accountId: string, date: string) => isTravelledToday(readTravelRecord(), accountId, date),
       mark: markTravelled,
       isClaimedToday: deps.isClaimedToday,
       markClaimed: deps.markClaimed,

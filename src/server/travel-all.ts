@@ -59,8 +59,10 @@ export async function runTravelAll(deps: TravelAllDeps): Promise<TravelOutcome[]
   const markClaimed = (accountId: string, info?: { arriveAt?: number; recordId?: number }): void => {
     tryMark(accountId, () => {
       deps.markClaimed(accountId, localDate(deps.now()), info)
-      deps.onClaimed?.(accountId)
     })
+    // Cancel the timer regardless of whether the local write succeeded — a
+    // claimed trip must never fire an arrival check again.
+    deps.onClaimed?.(accountId)
   }
 
   for (const { site, auth } of deps.accounts()) {

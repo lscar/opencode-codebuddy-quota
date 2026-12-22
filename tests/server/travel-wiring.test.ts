@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from "bun:test"
-import { mkdtempSync, rmSync } from "node:fs"
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import type { AccountRef } from "../../src/server/checkin-all"
@@ -8,6 +8,19 @@ import type { BuddyInfoResult, TravelStatusInfo } from "../../src/server/travel"
 import type { Site } from "../../src/shared"
 import type { TravelWiringDeps } from "../../src/server/travel-wiring"
 import { createTravelWiring } from "../../src/server/travel-wiring"
+
+/** Build a real business-rejection error through the travel client. */
+async function rejectedClaim(): Promise<unknown> {
+  const { claimTravel } = await import("../../src/server/travel")
+  const fetchImpl = (async () =>
+    new Response(JSON.stringify({ code: 403, msg: "no unclaimed travel" }), { status: 403 })) as unknown as typeof fetch
+  try {
+    await claimTravel({ auth: mkAuth(ACCOUNT), recordId: 42, fetchImpl })
+  } catch (err) {
+    return err
+  }
+  throw new Error("expected claimTravel to throw")
+}
 
 const NOW = new Date(2026, 11, 21, 12).getTime()
 const HOUR = 60 * 60 * 1000
@@ -282,6 +295,33 @@ describe("createTravelWiring", () => {
     expect(h.statusCalls()).toBe(0)
     expect(h.claimed).toEqual([])
     expect(h.scheduled.length).toBe(0)
+  })
+
+  it("does not re-depart when a structured traveling mark exists and the server flips to idle", async () => {
+    // A structured traveling entry must still count as "already departed today".
+    // The old string-only isTravelled guard would miss it and depart twice.
+    const dir = join(tempDir, "opencode")
+    mkdirSync(dir, { recursive: true })
+    writeFileSync(join(dir, "codebuddy-quota.json"), JSON.stringify({
+      travel: { [ACCOUNT]: { date: "2026-12-21", state: "traveling", arriveAt: NOW + HOUR } },
+    }))
+    const h = harness({ accountStatus: () => status({ state: "idle" }) })
+    await h.wiring.run()
+    expect(h.departed).toEqual([])
+  })
+
+  it("treats a business rejection on the timer claim path as done and marks claimed", async () => {
+    const rejection = await rejectedClaim()
+    const h = harness({
+      accountStatus: () => status({ arriveAt: NOW + 2 * HOUR, serverNow: NOW }),
+      claim: async () => { throw rejection },
+    })
+    await h.wiring.run()
+    h.setStatus(() => status({ state: "arrived", recordId: 42 }))
+    await h.fireNewest()
+    // No misleading failure log, and the trip is recorded as claimed.
+    expect(h.logs.some((l) => l.includes("到达后领取失败"))).toBe(false)
+    expect(h.claimedMarks.some((m) => m.id === ACCOUNT && m.state === "claimed")).toBe(true)
   })
 
   it("uses claim-time now() for the claimed date (cross-midnight)", async () => {

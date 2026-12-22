@@ -402,6 +402,8 @@ describe("runTravelAll", () => {
     expect(h.claimed.length).toBe(1)
     expect(h.logs.some((l) => l.includes("本地记录写入失败"))).toBe(true)
     expect(h.logs.some((l) => l.includes("猫猫旅行失败"))).toBe(false)
+    // The timer must still be cancelled even when the record write fails.
+    expect(h.onClaimedCalls).toEqual(["cn:A"])
   })
 })
 
