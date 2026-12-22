@@ -41,11 +41,15 @@ interface HarnessOpts {
   depart?: (auth: SiteAuth, locationId: number) => Promise<void>
   claim?: (auth: SiteAuth, recordId: number) => Promise<{ credit: number }>
   isTravelled?: (accountId: string, date: string) => boolean
+  isClaimedToday?: (accountId: string, date: string) => boolean
+  markThrows?: boolean
   fresh?: (site: Site, accountId: string) => Promise<SiteAuth>
 }
 
 function harness(opts: HarnessOpts) {
   const marks: Array<{ id: string; date: string }> = []
+  const claimedMarks: Array<{ id: string; date: string; state: string; info?: unknown }> = []
+  const onClaimedCalls: string[] = []
   const logs: string[] = []
   const departed: Array<{ id: string; locationId: number }> = []
   const claimed: Array<{ id: string; recordId: number }> = []
@@ -76,14 +80,24 @@ function harness(opts: HarnessOpts) {
       return claimFn(auth, recordId)
     },
     isTravelled: opts.isTravelled ?? (() => false),
+    isClaimedToday: opts.isClaimedToday ?? (() => false),
     mark: (id: string, date: string) => { marks.push({ id, date }) },
+    markClaimed: (id: string, date: string, info?: { arriveAt?: number; recordId?: number }) => {
+      if (opts.markThrows) throw new Error("disk full")
+      claimedMarks.push({ id, date, state: "claimed", info })
+    },
+    markTraveling: (id: string, date: string, info?: { arriveAt?: number; recordId?: number }) => {
+      if (opts.markThrows) throw new Error("disk full")
+      claimedMarks.push({ id, date, state: "traveling", info })
+    },
+    onClaimed: (id: string) => { onClaimedCalls.push(id) },
     now: () => NOW,
     log: (m: string) => { logs.push(m) },
     onArriving: (event: TravelArrivingEvent) => { arriving.push(event) },
     onChange: () => { changes += 1 },
   }
   return {
-    deps, marks, logs, departed, claimed, arriving, freshCalls,
+    deps, marks, claimedMarks, onClaimedCalls, logs, departed, claimed, arriving, freshCalls,
     changes: () => changes,
   }
 }
@@ -195,7 +209,7 @@ describe("runTravelAll", () => {
     expect(h.changes()).toBe(1)
   })
 
-  it("treats a business rejection on claim as a skip (no throw, no mark)", async () => {
+  it("treats a business rejection on claim as a skip and marks claimed", async () => {
     const accounts: AccountRef[] = [
       { site: "cn", auth: mkAuth("cn:A") },
       { site: "cn", auth: mkAuth("cn:B") },
@@ -219,6 +233,7 @@ describe("runTravelAll", () => {
     expect(h.logs.some((l) => l.includes("猫猫旅行失败") && l.includes("cn:A"))).toBe(false)
     expect(h.marks).toEqual([])
     expect(h.claimed.map((c) => c.id)).toEqual(["cn:A", "cn:B"])
+    expect(h.claimedMarks.some((m) => m.id === "cn:A" && m.state === "claimed")).toBe(true)
   })
 
   it("traveling accounts are skipped (no depart, no claim)", async () => {
@@ -357,6 +372,36 @@ describe("runTravelAll", () => {
     expect(h.arriving).toEqual([
       { accountId: "cn:A", site: "cn", arriveAt: 0, serverNow: 1500, durationHours: 3 },
     ])
+  })
+
+  it("skips a claimed-today account with zero API calls", async () => {
+    const h = harness({ accounts: [{ site: "cn", auth: mkAuth("cn:A") }], isClaimedToday: () => true })
+    const outcomes = await runTravelAll(h.deps)
+    expect(h.freshCalls).toEqual([])
+    expect(h.departed).toEqual([])
+    expect(h.claimed).toEqual([])
+    expect(outcomes).toEqual([{ accountId: "cn:A", action: "skip", note: "今日已完成" }])
+  })
+
+  it("persists claimed and cancels the timer when a trip is claimed at startup", async () => {
+    const accounts = [{ site: "cn", auth: mkAuth("cn:A") }]
+    const h = harness({ accounts, status: async () => ARRIVED })
+    await runTravelAll(h.deps)
+    expect(h.claimed).toEqual([{ id: "cn:A", recordId: 42 }])
+    expect(h.claimedMarks.some((m) => m.id === "cn:A" && m.state === "claimed")).toBe(true)
+    expect(h.onClaimedCalls).toEqual(["cn:A"])
+  })
+
+  it("does not turn a record-write failure into a travel failure or a second claim", async () => {
+    const h = harness({
+      accounts: [{ site: "cn", auth: mkAuth("cn:A") }],
+      status: async () => ARRIVED,
+      markThrows: true,
+    })
+    await runTravelAll(h.deps)
+    expect(h.claimed.length).toBe(1)
+    expect(h.logs.some((l) => l.includes("本地记录写入失败"))).toBe(true)
+    expect(h.logs.some((l) => l.includes("猫猫旅行失败"))).toBe(false)
   })
 })
 

@@ -25,6 +25,10 @@ export interface TravelAllDeps {
   claim: (auth: SiteAuth, recordId: number) => Promise<{ credit: number }>
   isTravelled: (accountId: string, date: string) => boolean
   mark: (accountId: string, date: string) => void
+  isClaimedToday: (accountId: string, date: string) => boolean
+  markClaimed: (accountId: string, date: string, info?: { arriveAt?: number; recordId?: number }) => void
+  markTraveling: (accountId: string, date: string, info?: { arriveAt?: number; recordId?: number }) => void
+  onClaimed?: (accountId: string) => void
   now: () => number
   log: (message: string) => void
   onArriving?: (event: TravelArrivingEvent) => void
@@ -45,9 +49,27 @@ export async function runTravelAll(deps: TravelAllDeps): Promise<TravelOutcome[]
   const outcomes: TravelOutcome[] = []
   let changed = false
   const skip = (accountId: string, note: string) => outcomes.push({ accountId, action: "skip", note })
+  // A local write failure must never look like a failed claim or trigger a retry:
+  // the server already advanced the trip, so record the error and move on.
+  const tryMark = (accountId: string, fn: () => void): void => {
+    try { fn() } catch (error) {
+      deps.log(`本地记录写入失败 [${accountId}]: ${String((error as Error)?.message ?? error)}`)
+    }
+  }
+  const markClaimed = (accountId: string, info?: { arriveAt?: number; recordId?: number }): void => {
+    tryMark(accountId, () => {
+      deps.markClaimed(accountId, localDate(deps.now()), info)
+      deps.onClaimed?.(accountId)
+    })
+  }
 
   for (const { site, auth } of deps.accounts()) {
     if (site !== "cn" || auth.enterpriseId) continue
+    // Once claimed today there is nothing to ask the server, on any startup.
+    if (deps.isClaimedToday(auth.id, date)) {
+      skip(auth.id, "今日已完成")
+      continue
+    }
     try {
       const freshAuth = await deps.fresh(site, auth.id)
       const buddy = await deps.buddyInfo(freshAuth)
@@ -62,12 +84,15 @@ export async function runTravelAll(deps: TravelAllDeps): Promise<TravelOutcome[]
             try {
               const r = await deps.claim(freshAuth, st.recordId)
               deps.log(`旅行礼包领取成功 [${auth.id}] +${r.credit} 积分`)
+              markClaimed(auth.id, { recordId: st.recordId })
               outcomes.push({ accountId: auth.id, action: "claim", note: `record ${st.recordId}` })
               changed = true
             } catch (error) {
               // 400/403 "no unclaimed travel" is the server's normal answer when
-              // another device already claimed; it is a skip, not a failure.
+              // another device already claimed: the trip is done, so record it
+              // as claimed and skip any further API calls today.
               if (isTravelBusinessReject(error)) {
+                markClaimed(auth.id, { recordId: st.recordId })
                 skip(auth.id, "服务端无待领取的旅行")
                 break
               }
@@ -100,6 +125,13 @@ export async function runTravelAll(deps: TravelAllDeps): Promise<TravelOutcome[]
           })
           break
         case "traveling":
+          // Upgrade a legacy string mark to a structured entry so the trip's
+          // state survives into later startups; arriveAt is stored for future use.
+          tryMark(auth.id, () => {
+            deps.markTraveling(auth.id, localDate(deps.now()), {
+              arriveAt: st.arriveAt, recordId: st.recordId,
+            })
+          })
           deps.onArriving?.({
             accountId: auth.id, site, arriveAt: st.arriveAt, serverNow: st.serverNow, durationHours: st.durationHours,
           })
