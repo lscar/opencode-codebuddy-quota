@@ -48,9 +48,14 @@ export function createTravelWiring(deps: TravelWiringDeps): TravelWiring {
   // deliberately not swallowed: the scheduler logs and drops the timer, so a
   // failed fetch never loops and the next startup retries.
   const claimOnce = async (accountId: string): Promise<"claimed" | "retry" | "done"> => {
+    // Travel is a CN-only personal-account feature; runTravelAll applies the
+    // same policy, so hardcoding "cn" here cannot diverge from departure.
     const auth = await deps.fresh("cn", accountId)
     const st = await travelStatus(auth)
     if (st.state === "arrived") {
+      // Without a record_id the claim endpoint rejects with 403 and drops the
+      // timer; treat it as done and let the next startup reconcile.
+      if (st.recordId <= 0) return "done"
       await claim(auth, st.recordId)
       deps.onChange?.()
       return "claimed"
@@ -79,7 +84,8 @@ export function createTravelWiring(deps: TravelWiringDeps): TravelWiring {
       now,
       log: deps.log,
       onChange: deps.onChange,
-      onArriving: (event) => scheduler.schedule(event.accountId, event.arriveAt),
+      onArriving: (event) =>
+        scheduler.schedule(event.accountId, event.arriveAt, event.serverNow, event.durationHours),
     })
   }
 

@@ -90,6 +90,25 @@ describe("createTravelScheduler", () => {
     expect(h.scheduler.pending()).toEqual([])
   })
 
+  it("derives the arrival delay from durationHours when arriveAt is missing", () => {
+    const h = harness()
+    h.scheduler.schedule("cn:A", 0, NOW, 2)
+
+    expect(h.scheduled.length).toBe(1)
+    expect(h.scheduled[0].ms).toBe(2 * HOUR)
+    expect(h.scheduler.pending()).toEqual(["cn:A"])
+  })
+
+  it("does not schedule when arriveAt is missing and durationHours or serverNow is unusable", () => {
+    const h = harness()
+    h.scheduler.schedule("no-duration", 0, NOW, 0)
+    h.scheduler.schedule("no-server-now", 0, 0, 2)
+    h.scheduler.schedule("bad-duration", Number.NaN, NOW, -1)
+
+    expect(h.scheduled).toEqual([])
+    expect(h.scheduler.pending()).toEqual([])
+  })
+
   it("schedules at most MAX_ARRIVE_DELAY_MS into the future", () => {
     const h = harness()
     h.scheduler.schedule("edge", NOW + MAX_ARRIVE_DELAY_MS)

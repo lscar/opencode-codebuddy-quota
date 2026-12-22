@@ -159,6 +159,58 @@ describe("createTravelWiring", () => {
     expect(h.claimed).toEqual([])
   })
 
+  it("claimOnce on arrived with recordId <= 0 returns 'done' without claiming", async () => {
+    const h = harness({ accountStatus: () => status({ arriveAt: NOW + HOUR, serverNow: NOW }) })
+    await h.wiring.run()
+    expect(h.scheduled.length).toBe(1)
+
+    h.setStatus(() => status({ state: "arrived", recordId: 0 }))
+    await h.fireNewest()
+
+    expect(h.claimed).toEqual([])
+    expect(h.scheduled.length).toBe(1)
+    expect(h.scheduled.every((s) => s.cleared)).toBe(true)
+  })
+
+  it("fresh departure posts status before arming the arrival timer", async () => {
+    let statusCalls = 0
+    const h = harness({
+      accountStatus: () => {
+        statusCalls += 1
+        return statusCalls === 1
+          ? status({ state: "idle", arriveAt: 0, serverNow: 0, durationHours: 2 })
+          : status({ state: "traveling", arriveAt: NOW + 2 * HOUR, serverNow: NOW, durationHours: 2 })
+      },
+    })
+    await h.wiring.run()
+
+    expect(h.departed).toEqual([{ id: ACCOUNT, locationId: 1 }])
+    expect(statusCalls).toBe(2)
+    expect(h.scheduled.length).toBe(1)
+    expect(h.scheduled[0].ms).toBe(2 * HOUR)
+
+    h.setStatus(() => status({ state: "arrived", recordId: 91 }))
+    await h.fireNewest()
+    expect(h.claimed).toEqual([{ id: ACCOUNT, recordId: 91 }])
+  })
+
+  it("fresh departure arms the timer via durationHours when arrive_at is missing", async () => {
+    let statusCalls = 0
+    const h = harness({
+      accountStatus: () => {
+        statusCalls += 1
+        return statusCalls === 1
+          ? status({ state: "idle", arriveAt: 0, serverNow: 0, durationHours: 0 })
+          : status({ state: "traveling", arriveAt: 0, serverNow: NOW, durationHours: 3 })
+      },
+    })
+    await h.wiring.run()
+
+    expect(statusCalls).toBe(2)
+    expect(h.scheduled.length).toBe(1)
+    expect(h.scheduled[0].ms).toBe(3 * HOUR)
+  })
+
   it("claimOnce on idle returns 'done' (no claim, no re-schedule)", async () => {
     const h = harness({ accountStatus: () => status({ arriveAt: NOW + HOUR, serverNow: NOW }) })
     await h.wiring.run()

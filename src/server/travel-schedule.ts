@@ -15,7 +15,7 @@ export interface TravelSchedulerDeps {
 }
 
 export interface TravelScheduler {
-  schedule(accountId: string, arriveAtMs: number): void
+  schedule(accountId: string, arriveAtMs: number, serverNowMs?: number, durationHours?: number): void
   cancel(accountId?: string): void
   pending(): string[]
 }
@@ -43,14 +43,27 @@ export function createTravelScheduler(deps: TravelSchedulerDeps): TravelSchedule
     else retries.delete(accountId)
   }
 
-  const schedule = (accountId: string, arriveAtMs: number): void => {
+  const schedule = (
+    accountId: string,
+    arriveAtMs: number,
+    serverNowMs?: number,
+    durationHours?: number,
+  ): void => {
     // Replace any earlier timer for this account, but keep the retry budget:
     // retry re-schedules go through here and must not reset their own counter.
     clearTimer(accountId)
-    const delay = arriveAtMs - now()
-    // A missing (0/NaN), already-due or absurdly distant arrive_at is left to
-    // the next startup boundary instead of arming a bogus long timer.
-    if (!Number.isFinite(arriveAtMs) || arriveAtMs <= 0 || delay <= 0 || delay > MAX_ARRIVE_DELAY_MS) return
+    let targetMs = arriveAtMs
+    // Fall back to server_now + duration_hours when arrive_at is missing, per
+    // the design's delay rule; derive from the server clock to avoid skew.
+    if ((!Number.isFinite(targetMs) || targetMs <= 0) &&
+        Number.isFinite(serverNowMs) && (serverNowMs ?? 0) > 0 &&
+        Number.isFinite(durationHours) && (durationHours ?? 0) > 0) {
+      targetMs = (serverNowMs ?? 0) + (durationHours ?? 0) * 3_600_000
+    }
+    const delay = targetMs - now()
+    // A missing (0/NaN), already-due or absurdly distant arrival is left to the
+    // next startup boundary instead of arming a bogus long timer.
+    if (!Number.isFinite(targetMs) || targetMs <= 0 || delay <= 0 || delay > MAX_ARRIVE_DELAY_MS) return
     const handle: unknown = timer.setTimeout(() => { void fire(accountId, handle) }, delay)
     timers.set(accountId, handle)
   }

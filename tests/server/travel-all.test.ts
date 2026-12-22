@@ -252,7 +252,8 @@ describe("runTravelAll", () => {
     await runTravelAll(h.deps)
 
     expect(freshAuth).not.toBeNull()
-    expect(seen).toEqual(["fresh-token", "fresh-token", "fresh-token"])
+    // buddyInfo, pre-depart status, depart, post-depart status
+    expect(seen).toEqual(["fresh-token", "fresh-token", "fresh-token", "fresh-token"])
     expect(h.freshCalls).toEqual([{ site: "cn", accountId: "cn:A" }])
   })
 
@@ -283,11 +284,19 @@ describe("runTravelAll", () => {
       { site: "cn", auth: mkAuth("cn:A") },
       { site: "cn", auth: mkAuth("cn:B") },
     ]
+    const statusCalls: string[] = []
     const h = harness({
       accounts,
-      status: async (auth) => auth.id === "cn:A"
-        ? { ...IDLE, arriveAt: 9000, serverNow: 1500, durationHours: 3 }
-        : TRAVELING,
+      status: async (auth) => {
+        statusCalls.push(auth.id)
+        if (auth.id === "cn:A") {
+          // Pre-depart idle has no arrival time; post-depart status does.
+          return statusCalls.filter((id) => id === "cn:A").length === 1
+            ? IDLE
+            : { ...TRAVELING, arriveAt: 9000, serverNow: 1500, durationHours: 3 }
+        }
+        return TRAVELING
+      },
     })
     await runTravelAll(h.deps)
 
@@ -304,6 +313,49 @@ describe("runTravelAll", () => {
 
     expect(h.arriving).toEqual([
       { accountId: "cn:A", site: "cn", arriveAt: 0, serverNow: 0, durationHours: 0 },
+    ])
+  })
+
+  it("re-fetches status after depart and passes the post-depart arrival info to onArriving", async () => {
+    const accounts: AccountRef[] = [{ site: "cn", auth: mkAuth("cn:A") }]
+    let statusCalls = 0
+    const POST_DEPART: TravelStatusInfo = {
+      state: "traveling", recordId: 7, dailyLimitReached: false, rewardCredit: 8,
+      departAt: 1500, arriveAt: 1500 + 2 * 60 * 60 * 1000, serverNow: 1500, durationHours: 2,
+    }
+    const h = harness({
+      accounts,
+      status: async () => {
+        statusCalls += 1
+        return statusCalls === 1 ? IDLE : POST_DEPART
+      },
+    })
+    await runTravelAll(h.deps)
+
+    expect(statusCalls).toBe(2)
+    expect(h.departed.map((d) => d.id)).toEqual(["cn:A"])
+    expect(h.arriving).toEqual([{
+      accountId: "cn:A", site: "cn",
+      arriveAt: POST_DEPART.arriveAt, serverNow: POST_DEPART.serverNow, durationHours: POST_DEPART.durationHours,
+    }])
+  })
+
+  it("passes post-depart durationHours fallback even when arrive_at is zero", async () => {
+    const accounts: AccountRef[] = [{ site: "cn", auth: mkAuth("cn:A") }]
+    let statusCalls = 0
+    const h = harness({
+      accounts,
+      status: async () => {
+        statusCalls += 1
+        return statusCalls === 1
+          ? IDLE
+          : { ...TRAVELING, arriveAt: 0, serverNow: 1500, durationHours: 3 }
+      },
+    })
+    await runTravelAll(h.deps)
+
+    expect(h.arriving).toEqual([
+      { accountId: "cn:A", site: "cn", arriveAt: 0, serverNow: 1500, durationHours: 3 },
     ])
   })
 })

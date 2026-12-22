@@ -91,8 +91,12 @@ export async function runTravelAll(deps: TravelAllDeps): Promise<TravelOutcome[]
           deps.log(`猫猫旅行已派出 [${auth.id}]`)
           outcomes.push({ accountId: auth.id, action: "depart", note: `location ${TRAVEL_LOCATION_ID}` })
           changed = true
+          // The pre-depart status has no arrival time; re-read it so the timer
+          // can be armed in this session instead of waiting for next startup.
+          const post = await deps.travelStatus(freshAuth)
           deps.onArriving?.({
-            accountId: auth.id, site, arriveAt: st.arriveAt, serverNow: st.serverNow, durationHours: st.durationHours,
+            accountId: auth.id, site,
+            arriveAt: post.arriveAt, serverNow: post.serverNow, durationHours: post.durationHours,
           })
           break
         case "traveling":

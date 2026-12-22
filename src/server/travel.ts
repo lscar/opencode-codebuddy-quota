@@ -102,6 +102,8 @@ async function call(
 export async function getBuddyInfo(opts: TravelCallOptions): Promise<BuddyInfoResult> {
   const data = await call("GET", BUDDY_INFO_PATH, opts)
   const buddy = asRecord(data.buddy)
+  // A buddy object without a usable name is treated as no buddy: downstream
+  // only uses hasBuddy to gate departure, so an unnamed buddy is not actionable.
   const buddyName = typeof buddy.name === "string" && buddy.name.length > 0 ? buddy.name : null
   if (Object.keys(buddy).length === 0 || buddyName === null) return { hasBuddy: false, buddyName: null }
   return { hasBuddy: true, buddyName }
