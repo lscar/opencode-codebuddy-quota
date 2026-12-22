@@ -21,13 +21,17 @@ describe("gui/battery.js (migrated Psychoscript GUI helper)", () => {
     expect(battery.remainingPercent({ remaining: 10, total: 0 })).toBeNull()
   })
 
-  it("colors by pace: green when ahead, red when over, ramp otherwise, neutral without data", () => {
+  it("colors by pace: green when ahead, red when over, neutral without data", () => {
     expect(battery.paceColor(10, 40)).toBe("#4ade80")
     expect(battery.paceColor(-10, 40)).toBe("#f87171")
-    expect(battery.paceColor(-2.5, 40)).toMatch(/^rgb\(\d+, \d+, \d+\)$/)
-    expect(battery.paceColor(-2.5, 40)).not.toBe("rgb(248, 113, 113)")
     expect(battery.paceColor(3, 1)).toBe("#4ade80")
     expect(battery.paceColor(null, 40)).toBe("#8b90a0")
+  })
+
+  it("always returns a ui.hex-compatible #RRGGBB literal (rgb() throws in the real host)", () => {
+    for (const diff of [-4.9, -2.5, -0.1, 0, 0.1, 2.5, 4.9]) {
+      expect(battery.paceColor(diff, 40)).toMatch(/^#[0-9a-f]{6}$/)
+    }
   })
 
   it("clamps the fill percentage into 0..100", () => {

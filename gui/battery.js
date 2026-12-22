@@ -18,11 +18,13 @@ function hex(value) {
 function mix(from, to, t) {
   const a = hex(from)
   const b = hex(to)
-  return [
+  const channels = [
     Math.round(a[0] + (b[0] - a[0]) * t),
     Math.round(a[1] + (b[1] - a[1]) * t),
     Math.round(a[2] + (b[2] - a[2]) * t),
   ]
+  // ui.hex() only accepts #RRGGBB/#RRGGBBAA; an rgb() string throws during render.
+  return `#${channels.map((c) => c.toString(16).padStart(2, "0")).join("")}`
 }
 
 /** Color by pace: `diff` is time progress minus spend progress. */
@@ -31,8 +33,7 @@ function paceColor(diff, timePct) {
   if (timePct < WARMUP_TIME_PCT) return GREEN
   if (diff >= 5) return GREEN
   if (diff <= -5) return RED
-  const rgb = mix(AMBER, diff < 0 ? RED : GREEN, Math.abs(diff) / 5)
-  return `rgb(${rgb[0]}, ${rgb[1]}, ${rgb[2]})`
+  return mix(AMBER, diff < 0 ? RED : GREEN, Math.abs(diff) / 5)
 }
 
 /** Remaining percent 0..100 rounded, or null when no reading or total is unavailable. */
