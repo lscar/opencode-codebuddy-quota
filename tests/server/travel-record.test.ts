@@ -2,7 +2,15 @@ import { describe, expect, it } from "bun:test"
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { isTravelled, markTravelled, readTravelRecord } from "../../src/server/travel-record"
+import {
+  isClaimedToday,
+  isTravelled,
+  isTravelledToday,
+  markClaimed,
+  markTraveling,
+  markTravelled,
+  readTravelRecord,
+} from "../../src/server/travel-record"
 
 describe("travel record", () => {
   const deps = (initial: string) => {
@@ -87,5 +95,48 @@ describe("travel record", () => {
     } finally {
       rmSync(dir, { recursive: true, force: true })
     }
+  })
+
+  it("isClaimedToday is true only for a claimed entry on that date", () => {
+    const r = { "cn:u1": { date: "2026-12-21", state: "claimed" as const } }
+    expect(isClaimedToday(r, "cn:u1", "2026-12-21")).toBe(true)
+    expect(isClaimedToday(r, "cn:u1", "2026-12-22")).toBe(false)
+    expect(isClaimedToday({ "cn:u1": "2026-12-21" }, "cn:u1", "2026-12-21")).toBe(false)
+  })
+
+  it("isTravelledToday accepts both the legacy string and any structured entry", () => {
+    expect(isTravelledToday({ "cn:u1": "2026-12-21" }, "cn:u1", "2026-12-21")).toBe(true)
+    expect(isTravelledToday(
+      { "cn:u1": { date: "2026-12-21", state: "traveling" } }, "cn:u1", "2026-12-21",
+    )).toBe(true)
+  })
+
+  it("markClaimed writes a structured claimed entry and keeps other accounts", () => {
+    const d = deps("{}")
+    markClaimed("cn:u1", "2026-12-21", { recordId: 42 }, d)
+    markClaimed("cn:u2", "2026-12-21", {}, d)
+    const parsed = JSON.parse(d.text())
+    expect(parsed["cn:u1"]).toEqual({ date: "2026-12-21", state: "claimed", recordId: 42 })
+    expect(parsed["cn:u2"].state).toBe("claimed")
+  })
+
+  it("markTraveling writes a structured traveling entry with arriveAt", () => {
+    const d = deps("{}")
+    markTraveling("cn:u1", "2026-12-21", { arriveAt: 5000 }, d)
+    expect(JSON.parse(d.text())["cn:u1"]).toEqual({
+      date: "2026-12-21", state: "traveling", arriveAt: 5000,
+    })
+  })
+
+  it("readTravelRecord keeps structured entries and ignores dirty objects", () => {
+    const raw = JSON.stringify({ travel: {
+      "cn:ok": { date: "2026-12-21", state: "claimed" },
+      "cn:bad": { nope: 1 },
+      "cn:legacy": "2026-12-21",
+    } })
+    expect(readTravelRecord({ readFile: () => raw })).toEqual({
+      "cn:ok": { date: "2026-12-21", state: "claimed" },
+      "cn:legacy": "2026-12-21",
+    })
   })
 })
