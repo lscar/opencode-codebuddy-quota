@@ -1,4 +1,5 @@
 import type { AccountRef } from "./checkin-all"
+import { localDate } from "./checkin-record"
 import { isTravelled, markTravelled, readTravelRecord } from "./travel-record"
 import { createTravelScheduler } from "./travel-schedule"
 import {
@@ -20,6 +21,10 @@ export interface TravelWiringDeps {
   onChange?: () => void
   now?: () => number
   timer?: { setTimeout(fn: () => void, ms: number): unknown; clearTimeout(id: unknown): void }
+  // Local claimed state: a claimed-today account skips all travel API calls.
+  isClaimedToday: (accountId: string, date: string) => boolean
+  markClaimed: (accountId: string, date: string, info?: { arriveAt?: number; recordId?: number }) => void
+  markTraveling: (accountId: string, date: string, info?: { arriveAt?: number; recordId?: number }) => void
   // Optional fetcher overrides for tests; default to the real travel.ts functions.
   buddyInfo?: (auth: SiteAuth) => Promise<BuddyInfoResult>
   travelStatus?: (auth: SiteAuth) => Promise<TravelStatusInfo>
@@ -48,6 +53,8 @@ export function createTravelWiring(deps: TravelWiringDeps): TravelWiring {
   // deliberately not swallowed: the scheduler logs and drops the timer, so a
   // failed fetch never loops and the next startup retries.
   const claimOnce = async (accountId: string): Promise<"claimed" | "retry" | "done"> => {
+    // A trip already claimed today needs no API call, even from a stale timer.
+    if (deps.isClaimedToday(accountId, localDate(now()))) return "done"
     // Travel is a CN-only personal-account feature; runTravelAll applies the
     // same policy, so hardcoding "cn" here cannot diverge from departure.
     const auth = await deps.fresh("cn", accountId)
@@ -57,10 +64,26 @@ export function createTravelWiring(deps: TravelWiringDeps): TravelWiring {
       // timer; treat it as done and let the next startup reconcile.
       if (st.recordId <= 0) return "done"
       await claim(auth, st.recordId)
+      // Persist with the claim-time date, not a startup-captured one, so a
+      // claim just after midnight is not attributed to the previous day.
+      try {
+        deps.markClaimed(accountId, localDate(now()), { arriveAt: st.arriveAt, recordId: st.recordId })
+      } catch (error) {
+        deps.log(`本地记录写入失败 [${accountId}]: ${String((error as Error)?.message ?? error)}`)
+      }
+      scheduler.cancel(accountId)
       deps.onChange?.()
       return "claimed"
     }
-    if (st.state === "traveling") return "retry"
+    if (st.state === "traveling") {
+      // Keep the structured state fresh for later startups.
+      try {
+        deps.markTraveling(accountId, localDate(now()), { arriveAt: st.arriveAt, recordId: st.recordId })
+      } catch (error) {
+        deps.log(`本地记录写入失败 [${accountId}]: ${String((error as Error)?.message ?? error)}`)
+      }
+      return "retry"
+    }
     return "done"
   }
 
@@ -81,6 +104,10 @@ export function createTravelWiring(deps: TravelWiringDeps): TravelWiring {
       claim,
       isTravelled: (accountId: string, date: string) => isTravelled(readTravelRecord(), accountId, date),
       mark: markTravelled,
+      isClaimedToday: deps.isClaimedToday,
+      markClaimed: deps.markClaimed,
+      markTraveling: deps.markTraveling,
+      onClaimed: (accountId: string) => scheduler.cancel(accountId),
       now,
       log: deps.log,
       onChange: deps.onChange,

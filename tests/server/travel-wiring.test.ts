@@ -38,11 +38,15 @@ interface Scheduled {
 function harness(opts: {
   accountStatus: () => TravelStatusInfo
   claim?: (auth: SiteAuth, recordId: number) => Promise<{ credit: number }>
+  isClaimedToday?: (accountId: string, date: string) => boolean
+  now?: () => number
 } = { accountStatus: () => status({}) }) {
   const scheduled: Scheduled[] = []
   const logs: string[] = []
   const departed: Array<{ id: string; locationId: number }> = []
   const claimed: Array<{ id: string; recordId: number }> = []
+  const claimedMarks: Array<{ id: string; date: string; state: string }> = []
+  let statusCalls = 0
   let changes = 0
   let statusFn: () => TravelStatusInfo = opts.accountStatus
 
@@ -60,7 +64,7 @@ function harness(opts: {
 
   const fetchers = {
     buddyInfo: async (_auth: SiteAuth): Promise<BuddyInfoResult> => ({ hasBuddy: true, buddyName: "摸鱼喵" }),
-    travelStatus: async (_auth: SiteAuth): Promise<TravelStatusInfo> => statusFn(),
+    travelStatus: async (_auth: SiteAuth): Promise<TravelStatusInfo> => { statusCalls += 1; return statusFn() },
     depart: async (auth: SiteAuth, locationId: number): Promise<void> => {
       departed.push({ id: auth.id, locationId })
     },
@@ -75,8 +79,11 @@ function harness(opts: {
     fresh: async (_site: Site, accountId: string) => mkAuth(accountId),
     log: (m: string) => { logs.push(m) },
     onChange: () => { changes += 1 },
-    now: () => NOW,
+    now: opts.now ?? (() => NOW),
     timer,
+    isClaimedToday: opts.isClaimedToday ?? (() => false),
+    markClaimed: (id: string, date: string) => { claimedMarks.push({ id, date, state: "claimed" }) },
+    markTraveling: (_id: string, _date: string) => {},
     ...fetchers,
   }
   const wiring = createTravelWiring(deps)
@@ -93,8 +100,9 @@ function harness(opts: {
   }
 
   return {
-    wiring, scheduled, logs, departed, claimed, fireNewest,
+    wiring, scheduled, logs, departed, claimed, claimedMarks, fireNewest,
     changes: () => changes,
+    statusCalls: () => statusCalls,
     setStatus: (fn: () => TravelStatusInfo) => { statusFn = fn },
   }
 }
@@ -244,5 +252,51 @@ describe("createTravelWiring", () => {
 
     h.wiring.cancel()
     expect(h.scheduled.every((s) => s.cleared)).toBe(true)
+  })
+
+  it("claimOnce persists claimed after a timer claim so a later run() makes no API calls", async () => {
+    let claimedToday = false
+    const h = harness({
+      accountStatus: () => status({ arriveAt: NOW + 2 * HOUR, serverNow: NOW }),
+      isClaimedToday: () => claimedToday,
+    })
+    await h.wiring.run()
+    h.setStatus(() => status({ state: "arrived", recordId: 42 }))
+    await h.fireNewest()
+    expect(h.claimed).toEqual([{ id: ACCOUNT, recordId: 42 }])
+    expect(h.claimedMarks.some((m) => m.id === ACCOUNT && m.state === "claimed")).toBe(true)
+
+    // The persisted claimed flag is read on the next startup: zero status calls.
+    claimedToday = true
+    const before = h.statusCalls()
+    await h.wiring.run()
+    expect(h.statusCalls()).toBe(before)
+  })
+
+  it("short-circuits a claimed-today account with no API calls or timer", async () => {
+    const h = harness({
+      accountStatus: () => status({ state: "arrived", recordId: 42 }),
+      isClaimedToday: () => true,
+    })
+    await h.wiring.run()
+    expect(h.statusCalls()).toBe(0)
+    expect(h.claimed).toEqual([])
+    expect(h.scheduled.length).toBe(0)
+  })
+
+  it("uses claim-time now() for the claimed date (cross-midnight)", async () => {
+    let now = NOW
+    const h = harness({
+      accountStatus: () => status({ arriveAt: NOW + 2 * HOUR, serverNow: NOW }),
+      now: () => now,
+    })
+    await h.wiring.run()
+    now = NOW + 24 * 60 * 60 * 1000 // next day when the timer fires
+    h.setStatus(() => status({ state: "arrived", recordId: 42 }))
+    await h.fireNewest()
+    const d = new Date(now)
+    const expected = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`
+    expect(h.claimedMarks[0].date).toBe(expected)
+    expect(h.claimedMarks[0].date).not.toBe("2026-12-21")
   })
 })

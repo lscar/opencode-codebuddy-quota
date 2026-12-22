@@ -384,7 +384,7 @@ describe("runTravelAll", () => {
   })
 
   it("persists claimed and cancels the timer when a trip is claimed at startup", async () => {
-    const accounts = [{ site: "cn", auth: mkAuth("cn:A") }]
+    const accounts: AccountRef[] = [{ site: "cn", auth: mkAuth("cn:A") }]
     const h = harness({ accounts, status: async () => ARRIVED })
     await runTravelAll(h.deps)
     expect(h.claimed).toEqual([{ id: "cn:A", recordId: 42 }])
