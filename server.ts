@@ -23,6 +23,7 @@ import { claimAllAccounts, type AccountRef } from "./src/server/checkin-all"
 import { isChecked, localDate, markChecked, readRecord } from "./src/server/checkin-record"
 import { scheduleStartupCheckin } from "./src/server/startup-checkin"
 import { createTravelWiring } from "./src/server/travel-wiring"
+import { isClaimedToday, markClaimed, markTraveling, readTravelRecord } from "./src/server/travel-record"
 import { createRateLimitStore } from "./src/server/rate-limit-store"
 import { makeRpcHandlers } from "./src/server/rpc-handlers"
 import { anySignal, timeoutSignal } from "./src/server/signal"
@@ -298,6 +299,11 @@ export default Plugin.define({
       fresh: (site, accountId) => store.ensureFresh(site, accountId),
       log,
       onChange: () => {},
+      // Read/write through the live travel section so a claimed trip skips all
+      // travel API calls for the rest of the local day.
+      isClaimedToday: (accountId, date) => isClaimedToday(readTravelRecord(), accountId, date),
+      markClaimed: (accountId, date, info) => { markClaimed(accountId, date, info) },
+      markTraveling: (accountId, date, info) => { markTraveling(accountId, date, info) },
     })
     const startupTravel = scheduleStartupCheckin({
       enabled: () => loadConfig().auto_activities,
