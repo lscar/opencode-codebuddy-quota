@@ -22,6 +22,7 @@ import { claimCheckin, fetchCheckinStatus } from "./src/server/checkin"
 import { claimAllAccounts, type AccountRef } from "./src/server/checkin-all"
 import { isChecked, localDate, markChecked, readRecord } from "./src/server/checkin-record"
 import { scheduleStartupCheckin } from "./src/server/startup-checkin"
+import { createTravelWiring } from "./src/server/travel-wiring"
 import { createRateLimitStore } from "./src/server/rate-limit-store"
 import { makeRpcHandlers } from "./src/server/rpc-handlers"
 import { anySignal, timeoutSignal } from "./src/server/signal"
@@ -267,18 +268,20 @@ export default Plugin.define({
       }),
     })
 
+    const collectAccounts = (): AccountRef[] => {
+      const cache = store.all()
+      const all: AccountRef[] = []
+      for (const site of ["cn", "intl"] as Site[])
+        for (const auth of cache.accounts[site]) all.push({ site, auth })
+      return all
+    }
+
     // One delayed check per startup: five minutes in, claim the daily check-in
     // for every account that has an open activity (not just the active one).
     const startupCheckin = scheduleStartupCheckin({
       enabled: () => loadConfig().auto_activities,
       check: () => claimAllAccounts({
-        accounts: () => {
-          const cache = store.all()
-          const all: AccountRef[] = []
-          for (const site of ["cn", "intl"] as Site[])
-            for (const auth of cache.accounts[site]) all.push({ site, auth })
-          return all
-        },
+        accounts: collectAccounts,
         fresh: (site, accountId) => store.ensureFresh(site, accountId),
         status: (auth) => fetchCheckinStatus({ auth }),
         claim: (auth) => claimCheckin({ auth }),
@@ -287,6 +290,18 @@ export default Plugin.define({
         now: Date.now,
         log,
       }),
+    })
+    // Parallel travel pass on the same startup boundary. runTravelAll itself
+    // skips intl and enterprise accounts, so the full account list is safe here.
+    const travelWiring = createTravelWiring({
+      accounts: collectAccounts,
+      fresh: (site, accountId) => store.ensureFresh(site, accountId),
+      log,
+      onChange: () => {},
+    })
+    const startupTravel = scheduleStartupCheckin({
+      enabled: () => loadConfig().auto_activities,
+      check: () => travelWiring.run(),
     })
     // Local reverse proxy: providers point here; the proxy injects the current
     // site's JWT on each request. The first plugin instance binds the port; a
@@ -309,6 +324,8 @@ export default Plugin.define({
 
     return () => {
       startupCheckin.cancel()
+      startupTravel.cancel()
+      travelWiring.cancel()
       void registration.dispose()
       // Only drop our reference; the owner closes the shared server after the
       // last holder is gone and its grace window has elapsed.
