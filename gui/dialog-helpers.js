@@ -272,8 +272,11 @@ function countdown(unlockAt, now) {
   const min = Math.floor(total / 60)
   const sec = total % 60
   const body = min > 0 ? `${min} 分 ${sec} 秒` : `${sec} 秒`
-  const d = new Date(unlockAt)
-  const at = `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`
+  // The Rune runtime runs in UTC, so local getters would show the unlock time
+  // eight hours early. Upstream quotes reset times in UTC+8; render that zone
+  // explicitly, independent of the host process timezone.
+  const d = new Date(unlockAt + 8 * 60 * 60 * 1000)
+  const at = `${String(d.getUTCHours()).padStart(2, "0")}:${String(d.getUTCMinutes()).padStart(2, "0")}`
   return `约 ${body}后解除（${at} 解除）`
 }
 

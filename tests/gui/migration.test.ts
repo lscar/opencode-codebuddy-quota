@@ -122,7 +122,9 @@ describe("gui/dialog-helpers.js", () => {
   })
 
   it("renders the countdown and check-in copy", () => {
-    const now = new Date(2026, 0, 1, 12, 0, 0).getTime()
+    // 2026-01-01 12:00 Beijing == 04:00 UTC. Use an absolute instant so the
+    // expectation holds under the test runner's UTC timezone.
+    const now = Date.parse("2026-01-01T04:00:00Z")
     expect(helpers.countdown(now + 125_000, now)).toBe("约 2 分 5 秒后解除（12:02 解除）")
     expect(helpers.countdown(null, now)).toBe("解除时间未知，请稍后重试（成功请求后自动消失）")
     expect(helpers.checkinLabel({ site: "cn", active: true, checkedInToday: false, pending: false, credit: null, stale: false, error: null }))
@@ -133,6 +135,15 @@ describe("gui/dialog-helpers.js", () => {
       .toEqual({ text: "今日签到 · 已签到", canClaim: false })
     expect(helpers.checkinLabel({ site: "intl", active: false, checkedInToday: false, pending: false, credit: null, stale: false, error: null })).toBeNull()
     expect(helpers.checkinLabel({ site: "cn", active: true, checkedInToday: false, pending: false, credit: null, stale: false, error: "x" })).toBeNull()
+  })
+
+  it("formats the countdown's unlock time in UTC+8 regardless of runtime timezone", () => {
+    // 2026-12-22 08:35:30 UTC == 16:35:30 UTC+8. The GUI must show 16:35 even
+    // when the host process runs in UTC (Rune Psychoscript runtime). The helper
+    // uses UTC getters plus a fixed offset, so its output never depends on TZ.
+    const unlock = Date.parse("2026-12-22T08:35:30Z")
+    const now = Date.parse("2026-12-22T08:34:00Z")
+    expect(helpers.countdown(unlock, now)).toBe("约 1 分 30 秒后解除（16:35 解除）")
   })
 
   it("reports freshness per status", () => {
