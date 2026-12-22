@@ -6,6 +6,8 @@
 export const MAX_ARRIVE_DELAY_MS = 24 * 60 * 60 * 1000
 export const RETRY_DELAY_MS = 5 * 60 * 1000
 export const MAX_RETRIES = 24
+/** Two arrivals this close apart are the same trip; avoid rebuilding the timer. */
+export const SCHEDULE_EPSILON_MS = 1000
 
 export interface TravelSchedulerDeps {
   claimOnce: (accountId: string) => Promise<"claimed" | "retry" | "done">
@@ -24,17 +26,20 @@ export function createTravelScheduler(deps: TravelSchedulerDeps): TravelSchedule
   const timer: NonNullable<TravelSchedulerDeps["timer"]> = deps.timer ?? globalThis
   const now = deps.now ?? Date.now
   const timers = new Map<string, unknown>()
+  const targets = new Map<string, number>()
   const retries = new Map<string, number>()
 
   const clearTimer = (accountId: string | undefined): void => {
     if (accountId === undefined) {
       for (const handle of timers.values()) timer.clearTimeout(handle)
       timers.clear()
+      targets.clear()
       return
     }
     const handle = timers.get(accountId)
     if (handle !== undefined) timer.clearTimeout(handle)
     timers.delete(accountId)
+    targets.delete(accountId)
   }
 
   const cancel = (accountId?: string): void => {
@@ -49,9 +54,6 @@ export function createTravelScheduler(deps: TravelSchedulerDeps): TravelSchedule
     serverNowMs?: number,
     durationHours?: number,
   ): void => {
-    // Replace any earlier timer for this account, but keep the retry budget:
-    // retry re-schedules go through here and must not reset their own counter.
-    clearTimer(accountId)
     let targetMs = arriveAtMs
     // Fall back to server_now + duration_hours when arrive_at is missing, per
     // the design's delay rule; derive from the server clock to avoid skew.
@@ -60,12 +62,20 @@ export function createTravelScheduler(deps: TravelSchedulerDeps): TravelSchedule
         Number.isFinite(durationHours) && (durationHours ?? 0) > 0) {
       targetMs = (serverNowMs ?? 0) + (durationHours ?? 0) * 3_600_000
     }
+    const current = targets.get(accountId)
+    // The same arrival from another startup/config reload must not restart the
+    // countdown; only a genuinely new arrival time replaces the live timer.
+    if (current !== undefined && Math.abs(current - targetMs) <= SCHEDULE_EPSILON_MS) return
     const delay = targetMs - now()
     // A missing (0/NaN), already-due or absurdly distant arrival is left to the
     // next startup boundary instead of arming a bogus long timer.
     if (!Number.isFinite(targetMs) || targetMs <= 0 || delay <= 0 || delay > MAX_ARRIVE_DELAY_MS) return
+    // Replace any earlier timer for this account, but keep the retry budget:
+    // retry re-schedules go through here and must not reset their own counter.
+    clearTimer(accountId)
     const handle: unknown = timer.setTimeout(() => { void fire(accountId, handle) }, delay)
     timers.set(accountId, handle)
+    targets.set(accountId, targetMs)
   }
 
   const fire = async (accountId: string, handle: unknown): Promise<void> => {
@@ -73,6 +83,7 @@ export function createTravelScheduler(deps: TravelSchedulerDeps): TravelSchedule
     // even if its callback still runs (some timer shims dispatch late).
     if (timers.get(accountId) !== handle) return
     timers.delete(accountId)
+    targets.delete(accountId)
     let outcome: "claimed" | "retry" | "done"
     try {
       outcome = await deps.claimOnce(accountId)

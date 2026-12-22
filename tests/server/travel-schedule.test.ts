@@ -3,6 +3,7 @@ import {
   MAX_ARRIVE_DELAY_MS,
   MAX_RETRIES,
   RETRY_DELAY_MS,
+  SCHEDULE_EPSILON_MS,
   createTravelScheduler,
   type TravelSchedulerDeps,
 } from "../../src/server/travel-schedule"
@@ -138,6 +139,29 @@ describe("createTravelScheduler", () => {
     expect(h.scheduled.length).toBe(MAX_RETRIES + 1)
     expect(h.calls.length).toBe(MAX_RETRIES + 1)
     expect(h.scheduler.pending()).toEqual([])
+  })
+
+  it("is idempotent when the target arrival time is unchanged", () => {
+    const h = harness()
+    h.scheduler.schedule("cn:A", NOW + HOUR)
+    h.scheduler.schedule("cn:A", NOW + HOUR)
+    h.scheduler.schedule("cn:A", NOW + HOUR + SCHEDULE_EPSILON_MS - 1)
+
+    expect(h.scheduled.length).toBe(1)
+    expect(h.scheduled[0].cleared).toBe(false)
+    expect(h.scheduler.pending()).toEqual(["cn:A"])
+  })
+
+  it("replaces the timer when the target arrival time changes", () => {
+    const h = harness()
+    h.scheduler.schedule("cn:A", NOW + HOUR)
+    h.scheduler.schedule("cn:A", NOW + HOUR + SCHEDULE_EPSILON_MS + 1)
+
+    expect(h.scheduled.length).toBe(2)
+    expect(h.scheduled[0].cleared).toBe(true)
+    expect(h.scheduled[1].cleared).toBe(false)
+    expect(h.scheduled[1].ms).toBe(HOUR + SCHEDULE_EPSILON_MS + 1)
+    expect(h.scheduler.pending()).toEqual(["cn:A"])
   })
 
   it("replaces an earlier timer for the same account (no duplicates)", () => {
