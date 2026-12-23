@@ -14,10 +14,9 @@ const reading = (): Reading => ({
   fetchedAt: "2026-11-20T00:00:00.000Z", stale: false, error: null, cached: false, ageSeconds: 0,
 })
 
-const emptyCache = (selected: Site = "cn"): TokenCache => ({
+const emptyCache = (): TokenCache => ({
   accounts: { cn: [], intl: [] },
   activeId: { cn: null, intl: null },
-  selected,
 })
 
 import type { SiteAuth } from "../src/server/login"
@@ -31,13 +30,11 @@ const validAuth = (site: Site): SiteAuth => ({
 })
 
 type FakeStore = TokenStore & {
-  _selects: Site[]
   _cache: () => TokenCache
   _setFailed: (s: Site, v: boolean) => void
 }
 
 function fakeStore(opts: {
-  onSelect?: (s: Site) => void
   onArchive?: () => void
   failedBefore?: Partial<Record<Site, boolean>>
   withAccount?: Site
@@ -53,7 +50,6 @@ function fakeStore(opts: {
   }
   const failed: Record<Site, boolean> = { cn: false, intl: false, ...opts.failedBefore }
   return {
-    select: (s) => { opts.onSelect?.(s); if (cache.selected !== s) cache = { ...cache, selected: s } },
     all: () => cache,
     refreshFailed: (s) => failed[s],
     archive: opts.onArchive ?? (() => {}),
@@ -65,7 +61,6 @@ function fakeStore(opts: {
     removeAccount: () => false,
     aliasOf: () => null,
     reload: () => {},
-    _selects: [],
     _cache: () => cache,
     _setFailed: (s, v) => { failed[s] = v },
   }
@@ -94,25 +89,25 @@ describe("RPC handler assembly", () => {
       refreshMinutes: 7, overwriteConfig: true,
       loadConfig: () => ({ ...DEFAULT_CONFIG, refresh_minutes: 20, overwrite_config: false }),
     })
-    expect(await handlers.config()).toEqual({ refreshMinutes: 20, overwrite_config: false, auto_activities: true })
+    expect(await handlers.config()).toEqual({
+      refreshMinutes: 20, overwrite_config: false, auto_activities: true, contextK: 500, outputK: 64,
+    })
   })
 
-  it("config falls back to boot scalars then defaults when loadConfig is absent", async () => {
+  it("config returns model limits from disk and falls back when loadConfig is absent", async () => {
     const handlers = makeRpcHandlers({
+      store: fakeStore(), source: fakeSource(), log: () => {},
+      loadConfig: () => ({ ...DEFAULT_CONFIG, model_context_k: 300, model_output_k: 32 }),
+    })
+    expect(await handlers.config()).toEqual({
+      refreshMinutes: 10, overwrite_config: false, auto_activities: true, contextK: 300, outputK: 32,
+    })
+    const fallback = makeRpcHandlers({
       store: fakeStore(), source: fakeSource(), log: () => {}, refreshMinutes: 7, overwriteConfig: true,
     })
-    expect(await handlers.config()).toEqual({ refreshMinutes: 7, overwrite_config: true, auto_activities: true })
-    const bare = makeRpcHandlers({ store: fakeStore(), source: fakeSource(), log: () => {} })
-    expect(await bare.config()).toEqual({ refreshMinutes: 10, overwrite_config: false, auto_activities: true })
-  })
-
-  it("persists an explicitly requested site (B2 wiring)", async () => {
-    let selected: Site | null = null as Site | null
-    const store = fakeStore({ onSelect: (s) => { selected = s } })
-    const handlers = makeRpcHandlers({ store, source: fakeSource(), log: () => {} })
-    await handlers.read({ site: "intl" }, { signal: new AbortController().signal })
-    expect(selected).toBe("intl")
-    expect(store._cache().selected).toBe("intl")
+    expect(await fallback.config()).toEqual({
+      refreshMinutes: 7, overwrite_config: true, auto_activities: true, contextK: 500, outputK: 64,
+    })
   })
 
   it("renders availability from the cache AFTER the read, not a stale verdict (H1)", async () => {
@@ -305,7 +300,7 @@ describe("settings RPC handlers", () => {
       { refreshMinutes: 15, overwrite_config: true },
     )
     expect(got).toEqual({ r: 15, o: true })
-    expect(out).toEqual({ ok: true, refreshMinutes: 15, overwrite_config: true, auto_activities: true, error: null })
+    expect(out).toEqual({ ok: true, refreshMinutes: 15, overwrite_config: true, auto_activities: true, contextK: 500, outputK: 64, error: null })
   })
 
   it("setConfig keeps the disk overwrite value when the key is omitted", async () => {
@@ -321,7 +316,7 @@ describe("settings RPC handlers", () => {
       { refreshMinutes: 15 },
     )
     expect(got.o).toBe(false)
-    expect(out).toEqual({ ok: true, refreshMinutes: 15, overwrite_config: false, auto_activities: true, error: null })
+    expect(out).toEqual({ ok: true, refreshMinutes: 15, overwrite_config: false, auto_activities: true, contextK: 500, outputK: 64, error: null })
   })
 
   it("setConfig rejects a non-boolean overwrite_config without writing", async () => {
@@ -335,7 +330,7 @@ describe("settings RPC handlers", () => {
       { refreshMinutes: 15, overwrite_config: "yes" },
     )
     expect(called).toBe(false)
-    expect(out).toEqual({ ok: false, refreshMinutes: 10, overwrite_config: false, auto_activities: true, error: "overwrite_config must be a boolean" })
+    expect(out).toEqual({ ok: false, refreshMinutes: 10, overwrite_config: false, auto_activities: true, contextK: 500, outputK: 64, error: "overwrite_config must be a boolean" })
   })
 
   it("setConfig rejects an out-of-range value without calling the writer", async () => {
@@ -349,7 +344,7 @@ describe("settings RPC handlers", () => {
       { refreshMinutes: 99 },
     )
     expect(called).toBe(false)
-    expect(out).toEqual({ ok: false, refreshMinutes: 20, overwrite_config: false, auto_activities: true, error: "refresh_minutes must be an integer from 1 to 30" })
+    expect(out).toEqual({ ok: false, refreshMinutes: 20, overwrite_config: false, auto_activities: true, contextK: 500, outputK: 64, error: "refresh_minutes must be an integer from 1 to 30" })
   })
 
   it("setConfig returns current disk values on write failure, not boot scalars", async () => {
@@ -363,7 +358,7 @@ describe("settings RPC handlers", () => {
     const out = await (handlers as unknown as { setConfig(i: unknown): Promise<unknown> }).setConfig(
       { refreshMinutes: 15, overwrite_config: false },
     )
-    expect(out).toEqual({ ok: false, refreshMinutes: 20, overwrite_config: true, auto_activities: true, error: "disk full" })
+    expect(out).toEqual({ ok: false, refreshMinutes: 20, overwrite_config: true, auto_activities: true, contextK: 500, outputK: 64, error: "disk full" })
   })
 
   it("setConfig with an empty object does not write the config", async () => {
@@ -375,7 +370,7 @@ describe("settings RPC handlers", () => {
     })
     const out = await (handlers as unknown as { setConfig(i: unknown): Promise<unknown> }).setConfig({})
     expect(called).toBe(false)
-    expect(out).toEqual({ ok: true, refreshMinutes: 20, overwrite_config: true, auto_activities: true, error: null })
+    expect(out).toEqual({ ok: true, refreshMinutes: 20, overwrite_config: true, auto_activities: true, contextK: 500, outputK: 64, error: null })
   })
 
   it("setConfig preserves the untouched field's disk value (partial updates)", async () => {
@@ -414,9 +409,9 @@ describe("settings RPC handlers", () => {
       },
     })
     const call = (i: unknown) => (handlers as unknown as { setConfig(i: unknown): Promise<unknown> }).setConfig(i)
-    expect(await call({ refreshMinutes: 10, overwrite_config: true })).toEqual({ ok: true, refreshMinutes: 10, overwrite_config: true, auto_activities: true, error: null })
+    expect(await call({ refreshMinutes: 10, overwrite_config: true })).toEqual({ ok: true, refreshMinutes: 10, overwrite_config: true, auto_activities: true, contextK: 500, outputK: 64, error: null })
     // Disk is now overwrite=true; the failed OFF write must report true back.
-    expect(await call({ refreshMinutes: 10, overwrite_config: false })).toEqual({ ok: false, refreshMinutes: 10, overwrite_config: true, auto_activities: true, error: "disk full" })
+    expect(await call({ refreshMinutes: 10, overwrite_config: false })).toEqual({ ok: false, refreshMinutes: 10, overwrite_config: true, auto_activities: true, contextK: 500, outputK: 64, error: "disk full" })
   })
 
   it("setModelMapping forwards codebuddyId/provider/model", async () => {
@@ -589,7 +584,7 @@ describe("settings RPC handlers", () => {
         deepseek: { name: "DeepSeek", models: { "deepseek-v4": { name: "DeepSeek V4" } } },
       },
       status: "ok",
-      catalogVersion: "v9（2.6.6）",
+      catalogVersion: "v10（2.6.6）",
     }
     const handlers = makeRpcHandlers({ ...baseDeps(), readCatalogStatus: () => result })
     const out = (await (handlers as unknown as { listModelsDev(): Promise<unknown> }).listModelsDev()) as {
@@ -601,8 +596,8 @@ describe("settings RPC handlers", () => {
     }
     expect(out).toEqual({
       catalogStatus: "ok",
-      supportedCatalogVersion: "v9",
-      catalogVersion: "v9（2.6.6）",
+      supportedCatalogVersion: "v10",
+      catalogVersion: "v10（2.6.6）",
       providers: [{ id: "deepseek", name: "DeepSeek", models: [{ id: "deepseek-v4", name: "DeepSeek V4" }] }],
     })
     expect(out).not.toHaveProperty("usedProviders")
@@ -704,24 +699,27 @@ describe("check-in and account RPC handlers", () => {
     expect(out).toEqual({ ok: false, alreadyCheckedIn: false, credit: 0, error: null })
   })
 
-  it("switchAccount clears both caches on success", async () => {
+  it("switchAccount keeps account-scoped caches and re-imports the catalog", async () => {
     let selected = ""
     let cleared = 0
     let reset = 0
+    let changed = 0
     const store = fakeStore({ withAccount: "cn" })
     ;(store as unknown as { selectAccount: (s: Site, id: string) => boolean }).selectAccount =
       (s, id) => { selected = `${s}:${id}`; return true }
     const handlers = makeRpcHandlers({
       store, source: fakeSource({ onClearFailure: () => { cleared += 1 } }), log: () => {},
       checkin: checkinSource({ reset: () => { reset += 1 } }),
+      onAccountChange: () => { changed += 1 },
     })
     const out = await (handlers as unknown as {
       switchAccount(i: unknown): Promise<{ ok: boolean }>
     }).switchAccount({ site: "cn", id: "cn:u2" })
     expect(out.ok).toBe(true)
     expect(selected).toBe("cn:cn:u2")
-    expect(cleared).toBe(1)
-    expect(reset).toBe(1)
+    expect(cleared).toBe(0)
+    expect(reset).toBe(0)
+    expect(changed).toBe(1)
   })
 
   it("switchAccount re-imports the switched account's model catalog", async () => {
@@ -782,6 +780,179 @@ describe("check-in and account RPC handlers", () => {
       { auto_activities: "yes" },
     )
     expect(called).toBe(false)
-    expect(out).toEqual({ ok: false, refreshMinutes: 10, overwrite_config: false, auto_activities: true, error: "auto_activities must be a boolean" })
+    expect(out).toEqual({ ok: false, refreshMinutes: 10, overwrite_config: false, auto_activities: true, contextK: 500, outputK: 64, error: "auto_activities must be a boolean" })
+  })
+
+  it("setConfig forwards contextK/outputK to the writer and returns them", async () => {
+    const got: { r?: number; o?: boolean; a?: boolean; c?: number; out?: number } = {}
+    const handlers = makeRpcHandlers({
+      ...baseDeps(),
+      loadConfig: () => DEFAULT_CONFIG,
+      setSettings: (r, o, a, c, outK) => {
+        got.r = r; got.o = o; got.a = a; got.c = c; got.out = outK
+        return { ok: true }
+      },
+    })
+    const out = await (handlers as unknown as { setConfig(i: unknown): Promise<unknown> }).setConfig(
+      { contextK: 300, outputK: 32 },
+    )
+    expect(got).toEqual({ r: 10, o: false, a: true, c: 300, out: 32 })
+    expect(out).toEqual({
+      ok: true, refreshMinutes: 10, overwrite_config: false, auto_activities: true,
+      contextK: 300, outputK: 32, error: null,
+    })
+  })
+
+  it("setConfig rejects invalid model limits without writing", async () => {
+    const invalid = [
+      { contextK: 0 },
+      { outputK: 20001 },
+      { contextK: 1.5 },
+      { contextK: 100, outputK: 200 },
+      { contextK: "" },
+      { contextK: 20001 },
+      { outputK: 0 },
+      { contextK: 10, outputK: 11 },
+    ]
+    for (const input of invalid) {
+      let called = false
+      const handlers = makeRpcHandlers({
+        ...baseDeps(),
+        loadConfig: () => ({ ...DEFAULT_CONFIG, model_context_k: 300, model_output_k: 32 }),
+        setSettings: () => { called = true; return { ok: true } },
+      })
+      const out = await (handlers as unknown as { setConfig(i: unknown): Promise<unknown> }).setConfig(input)
+      expect(called).toBe(false)
+      expect(out).toEqual({
+        ok: false, refreshMinutes: 10, overwrite_config: false, auto_activities: true,
+        contextK: 300, outputK: 32,
+        error: "model limits must be integers from 1 to 20000 and output <= context",
+      })
+    }
+  })
+
+  it("setConfig preserves disk model limits on an unrelated update or partial limit update", async () => {
+    const writes: Array<{ r: number; o: boolean; a: boolean; c?: number; out?: number }> = []
+    let disk = { ...DEFAULT_CONFIG, model_context_k: 300, model_output_k: 32 }
+    const handlers = makeRpcHandlers({
+      ...baseDeps(),
+      loadConfig: () => disk,
+      setSettings: (r, o, a, c, outK) => {
+        writes.push({ r, o, a, c, out: outK })
+        disk = {
+          ...disk,
+          refresh_minutes: r, overwrite_config: o, auto_activities: a,
+          ...(c !== undefined || outK !== undefined
+            ? { model_context_k: c ?? disk.model_context_k, model_output_k: outK ?? disk.model_output_k }
+            : {}),
+        }
+        return { ok: true }
+      },
+    })
+    const call = (i: unknown) => (handlers as unknown as { setConfig(i: unknown): Promise<unknown> }).setConfig(i)
+    expect(await call({ refreshMinutes: 15 })).toEqual({
+      ok: true, refreshMinutes: 15, overwrite_config: false, auto_activities: true,
+      contextK: 300, outputK: 32, error: null,
+    })
+    expect(writes).toEqual([{ r: 15, o: false, a: true }])
+    expect(await call({ contextK: 400 })).toEqual({
+      ok: true, refreshMinutes: 15, overwrite_config: false, auto_activities: true,
+      contextK: 400, outputK: 32, error: null,
+    })
+    expect(writes[1]).toEqual({ r: 15, o: false, a: true, c: 400, out: 32 })
+  })
+
+  it("setConfig rejects an outputK-only update that exceeds the disk contextK", async () => {
+    let called = false
+    const handlers = makeRpcHandlers({
+      ...baseDeps(),
+      loadConfig: () => ({ ...DEFAULT_CONFIG, model_context_k: 300, model_output_k: 32 }),
+      setSettings: () => { called = true; return { ok: true } },
+    })
+    const out = await (handlers as unknown as { setConfig(i: unknown): Promise<unknown> }).setConfig({ outputK: 400 })
+    expect(called).toBe(false)
+    expect(out).toEqual({
+      ok: false, refreshMinutes: 10, overwrite_config: false, auto_activities: true,
+      contextK: 300, outputK: 32,
+      error: "model limits must be integers from 1 to 20000 and output <= context",
+    })
+  })
+
+  it("setConfig re-imports models once after a successful limits write", async () => {
+    let reimports = 0
+    const handlers = makeRpcHandlers({
+      ...baseDeps(),
+      loadConfig: () => DEFAULT_CONFIG,
+      setSettings: () => ({ ok: true }),
+      afterSettingsChange: async () => { reimports += 1 },
+    })
+    const out = await (handlers as unknown as { setConfig(i: unknown): Promise<unknown> }).setConfig(
+      { contextK: 300, outputK: 32 },
+    )
+    expect(out).toMatchObject({ ok: true })
+    expect(reimports).toBe(1)
+  })
+
+  it("setConfig does not re-import when limits are not supplied or the write fails", async () => {
+    // No limits supplied: only the interval changes, so no model re-import.
+    let reimports = 0
+    const handlers = makeRpcHandlers({
+      ...baseDeps(),
+      loadConfig: () => DEFAULT_CONFIG,
+      setSettings: () => ({ ok: true }),
+      afterSettingsChange: async () => { reimports += 1 },
+    })
+    const call = (i: unknown) => (handlers as unknown as { setConfig(i: unknown): Promise<unknown> }).setConfig(i)
+    await call({ refreshMinutes: 15 })
+    expect(reimports).toBe(0)
+    // Invalid limits: no write happens, so no re-import either.
+    await call({ contextK: 0 })
+    expect(reimports).toBe(0)
+    await call({})
+    expect(reimports).toBe(0)
+    // A failed write must not fire the hook.
+    const failing = makeRpcHandlers({
+      ...baseDeps(),
+      loadConfig: () => DEFAULT_CONFIG,
+      setSettings: () => ({ ok: false, error: "disk full" }),
+      afterSettingsChange: async () => { reimports += 1 },
+    })
+    await (failing as unknown as { setConfig(i: unknown): Promise<unknown> }).setConfig({ contextK: 300 })
+    expect(reimports).toBe(0)
+  })
+
+  it("setConfig survives a rejecting afterSettingsChange and still returns ok", async () => {
+    const logs: string[] = []
+    const handlers = makeRpcHandlers({
+      store: fakeStore(), source: fakeSource(), log: (m) => logs.push(m),
+      loadConfig: () => DEFAULT_CONFIG,
+      setSettings: () => ({ ok: true }),
+      afterSettingsChange: async () => { throw new Error("registry unreachable") },
+    })
+    const out = await (handlers as unknown as { setConfig(i: unknown): Promise<unknown> }).setConfig(
+      { contextK: 300, outputK: 32 },
+    )
+    expect(out).toMatchObject({ ok: true, contextK: 300 })
+    // The re-import is fire-and-forget; its catch runs in a later microtask.
+    await new Promise((r) => setTimeout(r, 0))
+    expect(logs.some((m) => m.includes("post-settings model re-import failed"))).toBe(true)
+  })
+
+  it("does not block the setConfig response on the post-settings re-import", async () => {
+    // A hung import (never-resolving promise) must still let the save answer.
+    let release: () => void = () => {}
+    const handlers = makeRpcHandlers({
+      ...baseDeps(),
+      loadConfig: () => DEFAULT_CONFIG,
+      setSettings: () => ({ ok: true }),
+      afterSettingsChange: () => new Promise<void>((r) => { release = r }),
+    })
+    const call = (handlers as unknown as { setConfig(i: unknown): Promise<{ ok: boolean; contextK: number }> }).setConfig
+    const timed = await Promise.race([
+      call({ contextK: 300, outputK: 32 }),
+      new Promise<{ ok: boolean }>((r) => setTimeout(() => r({ ok: false }), 50)),
+    ])
+    expect(timed.ok).toBe(true)
+    release() // let the pending re-import settle so no test leaks
   })
 })

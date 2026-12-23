@@ -152,6 +152,133 @@ describe("gui/dialog-helpers.js", () => {
     expect(helpers.freshness({ status: "stale" })).toEqual({ text: "过期", color: "#ff7a7a" })
     expect(helpers.freshness({ status: "error" })).toEqual({ text: "不可用", color: "#ff7a7a" })
   })
+
+  describe("travel helpers", () => {
+    const validTravel = () => ({
+      site: "cn",
+      active: true,
+      state: "idle",
+      canDepart: true,
+      canClaim: false,
+      rewardCredit: 5,
+      arriveAt: null,
+      fetchedAt: "2026-12-22T07:00:00Z",
+      stale: false,
+      error: null,
+    })
+
+    it("readTravel validates every field strictly and returns a normalized copy", () => {
+      const raw = { ...validTravel(), extra: "ignored" }
+      expect(helpers.readTravel(raw)).toEqual(validTravel())
+      expect(helpers.readTravel(raw)).not.toBe(raw)
+      expect(helpers.readTravel(null)).toBeNull()
+      expect(helpers.readTravel(undefined)).toBeNull()
+      expect(helpers.readTravel("x")).toBeNull()
+      // Each field is required with the right type.
+      for (const key of Object.keys(validTravel())) {
+        const missing: Record<string, unknown> = { ...validTravel() }
+        delete missing[key]
+        expect(helpers.readTravel(missing)).toBeNull()
+      }
+      expect(helpers.readTravel({ ...validTravel(), site: "us" })).toBeNull()
+      expect(helpers.readTravel({ ...validTravel(), active: 1 })).toBeNull()
+      expect(helpers.readTravel({ ...validTravel(), state: "claimed" })).toBeNull()
+      expect(helpers.readTravel({ ...validTravel(), canDepart: "yes" })).toBeNull()
+      expect(helpers.readTravel({ ...validTravel(), canClaim: null })).toBeNull()
+      expect(helpers.readTravel({ ...validTravel(), rewardCredit: "5" })).toBeNull()
+      expect(helpers.readTravel({ ...validTravel(), rewardCredit: Number.NaN })).toBeNull()
+      expect(helpers.readTravel({ ...validTravel(), arriveAt: "2026-12-22" })).toBeNull()
+      expect(helpers.readTravel({ ...validTravel(), arriveAt: Number.POSITIVE_INFINITY })).toBeNull()
+      expect(helpers.readTravel({ ...validTravel(), fetchedAt: 123 })).toBeNull()
+      expect(helpers.readTravel({ ...validTravel(), stale: 0 })).toBeNull()
+      expect(helpers.readTravel({ ...validTravel(), error: 5 })).toBeNull()
+      // Valid nullable values pass through.
+      expect(helpers.readTravel({ ...validTravel(), arriveAt: 1000, error: "boom", stale: true }))
+        .toEqual({ ...validTravel(), arriveAt: 1000, error: "boom", stale: true })
+      expect(helpers.readTravel({ ...validTravel(), fetchedAt: null, state: "traveling" })?.fetchedAt).toBeNull()
+    })
+
+    it("travelLabel renders the five states with exact copy and button flags", () => {
+      expect(helpers.travelLabel({ ...validTravel(), state: "idle", canDepart: true, canClaim: false }))
+        .toEqual({ text: "今日猫猫旅行 · 未派出", canDepart: true, canClaim: false })
+      const arriveAt = Date.parse("2026-12-22T07:12:00Z")
+      expect(helpers.travelLabel({ ...validTravel(), state: "traveling", canDepart: false, canClaim: false, arriveAt }))
+        .toEqual({ text: "今日猫猫旅行 · 旅行中，约 15:12 到达", canDepart: false, canClaim: false })
+      // Missing arrival time degrades to "--" instead of crashing.
+      expect(helpers.travelLabel({ ...validTravel(), state: "traveling", canDepart: false, canClaim: false, arriveAt: null }))
+        .toEqual({ text: "今日猫猫旅行 · 旅行中，约 -- 到达", canDepart: false, canClaim: false })
+      expect(helpers.travelLabel({ ...validTravel(), state: "arrived", canDepart: false, canClaim: true, rewardCredit: 8 }))
+        .toEqual({ text: "今日猫猫旅行 · 已到达，待领取 +8 积分", canDepart: false, canClaim: true })
+      expect(helpers.travelLabel({ ...validTravel(), state: "done", canDepart: false, canClaim: false }))
+        .toEqual({ text: "今日猫猫旅行 · 已领取", canDepart: false, canClaim: false })
+      // Hiding guards: missing/undefined, inactive, or errored state.
+      expect(helpers.travelLabel(null)).toBeNull()
+      expect(helpers.travelLabel(undefined)).toBeNull()
+      expect(helpers.travelLabel({ ...validTravel(), active: false })).toBeNull()
+      expect(helpers.travelLabel({ ...validTravel(), error: "boom" })).toBeNull()
+      expect(helpers.travelLabel({ ...validTravel(), state: "done", error: "boom" })).toBeNull()
+    })
+
+    it("arrivalHHMM formats epoch ms as UTC+8 HH:MM", () => {
+      expect(helpers.arrivalHHMM(Date.parse("2026-12-22T07:12:00Z"))).toBe("15:12")
+      expect(helpers.arrivalHHMM(Date.parse("2026-12-22T16:05:00Z"))).toBe("00:05")
+      expect(helpers.arrivalHHMM(Date.parse("2026-12-22T00:00:00Z"))).toBe("08:00")
+      expect(helpers.arrivalHHMM(null)).toBe("--")
+      expect(helpers.arrivalHHMM(undefined)).toBe("--")
+      expect(helpers.arrivalHHMM(Number.NaN)).toBe("--")
+    })
+
+    it("travelKey changes with state, buttons and time, and is empty for nullish input", () => {
+      expect(helpers.travelKey(null)).toBe("")
+      expect(helpers.travelKey(undefined)).toBe("")
+      const base = { ...validTravel(), state: "traveling", canDepart: false, canClaim: false, arriveAt: 1000 }
+      const k = helpers.travelKey(base)
+      expect(typeof k).toBe("string")
+      expect(k.length).toBeGreaterThan(0)
+      expect(helpers.travelKey({ ...base })).toBe(k)
+      expect(helpers.travelKey({ ...base, state: "arrived" })).not.toBe(k)
+      expect(helpers.travelKey({ ...base, canDepart: true })).not.toBe(k)
+      expect(helpers.travelKey({ ...base, canClaim: true })).not.toBe(k)
+      expect(helpers.travelKey({ ...base, arriveAt: 2000 })).not.toBe(k)
+      expect(helpers.travelKey({ ...base, rewardCredit: 6 })).not.toBe(k)
+      expect(helpers.travelKey({ ...base, stale: true })).not.toBe(k)
+      expect(helpers.travelKey({ ...base, fetchedAt: "2026-12-22T08:00:00Z" })).not.toBe(k)
+      expect(helpers.travelKey({ ...base, site: "intl" })).not.toBe(k)
+      expect(helpers.travelKey({ ...base, active: false })).not.toBe(k)
+      expect(helpers.travelKey({ ...base, error: "x" })).not.toBe(k)
+    })
+
+    it("normalizeQuota carries travel through ok and stale paths and shells default it to null", () => {
+      const travel = { ...validTravel(), state: "arrived", canDepart: false, canClaim: true, rewardCredit: 3, arriveAt: 5000 }
+      const q = helpers.normalizeQuota({
+        ok: true, site: "cn", total: 200, used: 50, remaining: 150,
+        cycleStart: "2026-01-01 00:00:00", resetAt: "2026-01-03 00:00:00",
+        fetchedAt: "2026-01-01 12:00:00", sites: [], rateLimits: [], checkin: null, travel,
+      }, { now: Date.parse("2026-01-01T12:00:00Z") })
+      expect(q.status).toBe("ok")
+      expect(q.travel).toEqual(travel)
+      // Stale fallback keeps the travel state from the payload.
+      const staleTravel = { ...validTravel(), state: "done" }
+      const stale = helpers.normalizeQuota({ ok: false, site: "cn", error: "network down", travel: staleTravel }, { fallback: q })
+      expect(stale.status).toBe("stale")
+      expect(stale.travel).toEqual(staleTravel)
+      // Malformed travel degrades to null instead of crashing the dialog.
+      const bad = helpers.normalizeQuota({
+        ok: true, site: "cn", total: 200, used: 50, remaining: 150,
+        cycleStart: "2026-01-01 00:00:00", resetAt: "2026-01-03 00:00:00",
+        fetchedAt: "2026-01-01 12:00:00", sites: [], rateLimits: [], checkin: null, travel: { state: "bogus" },
+      }, { now: Date.parse("2026-01-01T12:00:00Z") })
+      expect(bad.travel).toBeNull()
+      // Every fabricated shell carries travel:null.
+      expect(helpers.idleQuota("cn", null).travel).toBeNull()
+      const unusable = helpers.normalizeQuota(null, {})
+      expect(unusable.status).toBe("error")
+      expect(unusable.travel).toBeNull()
+      const shell = helpers.viewForSite({ ...helpers.idleQuota("cn", null), travel }, {}, "intl")
+      expect(shell.site).toBe("intl")
+      expect(shell.travel).toBeNull()
+    })
+  })
 })
 
 describe("gui/settings-logic.js", () => {
@@ -173,7 +300,10 @@ describe("gui/settings-logic.js", () => {
 
   it("offers account actions per active state", () => {
     expect(settingsLogic.accountActionOptions(true).map((o: any) => o.value)).toEqual(["rename", "clear", "remove-disabled"])
-    expect(settingsLogic.accountActionOptions(false).map((o: any) => o.value)).toEqual(["rename", "clear", "remove"])
+    expect(settingsLogic.accountActionOptions(false).map((o: any) => o.value)).toEqual(["rename", "clear", "set-default", "remove"])
+    // A non-default account can be made the default; the default account cannot.
+    expect(settingsLogic.accountActionOptions(false)).toContainEqual({ title: "设为默认使用账号", value: "set-default" })
+    expect(settingsLogic.accountActionOptions(true).some((o: any) => o.value === "set-default")).toBe(false)
   })
 
   it("offers interval choices and parses valid values", () => {

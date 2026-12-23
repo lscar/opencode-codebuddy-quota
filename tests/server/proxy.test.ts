@@ -68,7 +68,6 @@ describe("handleRequest", () => {
       load: () => ({
         accounts: { cn: site === "cn" ? [cn] : [], intl: site === "intl" ? [intlAuth] : [] },
         activeId: { cn: site === "cn" ? cn.id : null, intl: site === "intl" ? intlAuth.id : null },
-        selected: site,
       }),
       persist: () => {},
     })
@@ -161,7 +160,7 @@ describe("handleRequest", () => {
       endpoint: "https://www.codebuddy.ai", usageHost: "https://www.codebuddy.ai",
     })
     const store = createTokenStore({
-      load: () => ({ accounts: { cn: [], intl: [intlAuth()] }, activeId: { cn: null, intl: "intl:u1" }, selected: "intl" }),
+      load: () => ({ accounts: { cn: [], intl: [intlAuth()] }, activeId: { cn: null, intl: "intl:u1" } }),
       persist: () => {},
     })
     await handleRequest(
@@ -615,7 +614,7 @@ describe("handleRequest", () => {
       return new Response("{}", { status: 500 })
     }) as unknown as typeof fetch
     const storeless = createTokenStore({
-      load: () => ({ accounts: { cn: [], intl: [] }, activeId: { cn: null, intl: null }, selected: "cn" }),
+      load: () => ({ accounts: { cn: [], intl: [] }, activeId: { cn: null, intl: null } }),
       persist: () => {},
     })
     const res = resDouble()
@@ -661,7 +660,7 @@ describe("handleRequest", () => {
   it("returns an OpenAI-shaped 503 when the site has no account", async () => {
     const store = createTokenStore({
       load: () => ({
-        accounts: { cn: [], intl: [] }, activeId: { cn: null, intl: null }, selected: "cn",
+        accounts: { cn: [], intl: [] }, activeId: { cn: null, intl: null },
       }),
       persist: () => {},
     })
@@ -702,7 +701,7 @@ describe("handleRequest", () => {
       return new Response("{}", { status: 200 })
     }) as unknown as typeof fetch
     const storeless = createTokenStore({
-      load: () => ({ accounts: { cn: [], intl: [] }, activeId: { cn: null, intl: null }, selected: "cn" }),
+      load: () => ({ accounts: { cn: [], intl: [] }, activeId: { cn: null, intl: null } }),
       persist: () => {},
     })
     const res = resDouble()
@@ -832,7 +831,7 @@ describe("createProxy listen options", () => {
     }
     try {
       const store = createTokenStore({
-        load: () => ({ accounts: { cn: [], intl: [] }, activeId: { cn: null, intl: null }, selected: "cn" }),
+        load: () => ({ accounts: { cn: [], intl: [] }, activeId: { cn: null, intl: null } }),
         persist: () => {},
       })
       await createProxy({ store }).start(47832)
@@ -860,7 +859,7 @@ describe("createProxy listen options", () => {
     try {
       const port = 47831
       const store = createTokenStore({
-        load: () => ({ accounts: { cn: [], intl: [] }, activeId: { cn: null, intl: null }, selected: "cn" }),
+        load: () => ({ accounts: { cn: [], intl: [] }, activeId: { cn: null, intl: null } }),
         persist: () => {},
       })
       await createProxy({ store }).start(port)

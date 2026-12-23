@@ -7,7 +7,7 @@ import type { ModelsDevCatalog, ModelsDevEntry } from "./pricing"
 /**
  * Reads the models.dev catalog OpenCode keeps in its own database.
  *
- * OpenCode stores it under `models-dev:v9:catalog` as a JSON object whose
+ * OpenCode stores it under `models-dev:v10:catalog` as a JSON object whose
  * `base` field is gzip+base64 of an array of providers. Everything here is
  * best-effort: a missing database, a schema change, or a locked file must
  * degrade to "no prices" rather than break the plugin. The version and status
@@ -15,9 +15,9 @@ import type { ModelsDevCatalog, ModelsDevEntry } from "./pricing"
  * ships a catalog shape this plugin cannot read.
  */
 
-export const SUPPORTED_CATALOG_VERSION = "v9"
+export const SUPPORTED_CATALOG_VERSION = "v10"
 
-const V9_KEY = `models-dev:${SUPPORTED_CATALOG_VERSION}:catalog`
+const CATALOG_KEY = `models-dev:${SUPPORTED_CATALOG_VERSION}:catalog`
 const DB_FILE = "opencode.db"
 /** Long enough to ride out another process's write lock, short enough not to stall a transform. */
 const BUSY_TIMEOUT_MS = 2_000
@@ -61,7 +61,7 @@ function versionOfKey(key: string): number | null {
   return m ? Number(m[1]) : null
 }
 
-/** Map one v9 cost entry onto the shape `pricing.ts` already consumes. */
+/** Map one v10 cost entry onto the shape `pricing.ts` already consumes. */
 function toEntry(model: {
   name?: unknown
   modelID?: unknown
@@ -174,8 +174,8 @@ export function readCatalog(deps: ReadCatalogDeps = {}): CatalogReadResult {
     return { catalog: null, status: "missing", catalogVersion: null }
   }
 
-  if (!keys.includes(V9_KEY)) {
-    // No v9 key: if another version exists, tell the user which one so the
+  if (!keys.includes(CATALOG_KEY)) {
+    // No supported key: if another version exists, tell the user which one so the
     // settings page can show both the supported and the loaded version.
     const versions = keys.map(versionOfKey).filter((n): n is number => n !== null)
     if (versions.length === 0) return { catalog: null, status: "missing", catalogVersion: null }
@@ -194,7 +194,7 @@ export function readCatalog(deps: ReadCatalogDeps = {}): CatalogReadResult {
 
   let raw: string | null
   try {
-    raw = readValue(dbPath, V9_KEY)
+    raw = readValue(dbPath, CATALOG_KEY)
   } catch {
     return { catalog: null, status: "unreadable", catalogVersion: `v${SUPPORTED_CATALOG_VERSION.substring(1)}` }
   }

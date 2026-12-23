@@ -20,14 +20,29 @@ function registerSettings(ctx, deps) {
   let accountError = null
   let models = []
   let catalogStatus = "unreadable"
-  let supportedCatalogVersion = "v9"
+  let supportedCatalogVersion = "v10"
   let catalogVersion = null
   let expanded = null
   let openGroups = new Set()
   let done = {}
   let error = null
+  let notice = null
+  let contextK = 500
+  let outputK = 64
   let pendingModel = null
   const writing = new Set()
+
+  // Create the editors during setup, not lazily on first render: the host binds
+  // a field to the n-th editor a setup creates (see gui/model-picker.js).
+  const contextEditor = ctx.CreateEditor("500")
+  const outputEditor = ctx.CreateEditor("64")
+  const onLimitsChanged = () => deps.repaint()
+  if (contextEditor.Changed && typeof contextEditor.Changed.Connect === "function") {
+    contextEditor.Changed.Connect(onLimitsChanged)
+  }
+  if (outputEditor.Changed && typeof outputEditor.Changed.Connect === "function") {
+    outputEditor.Changed.Connect(onLimitsChanged)
+  }
 
   const loadConfig = async () => {
     try {
@@ -36,6 +51,16 @@ function registerSettings(ctx, deps) {
         && v.refreshMinutes >= 1 && v.refreshMinutes <= 30) minutes = v.refreshMinutes
       if (v && typeof v.overwrite_config === "boolean") overwrite = v.overwrite_config
       if (v && typeof v.auto_activities === "boolean") autoActivities = v.auto_activities
+      const validContext = v && typeof v.contextK === "number" && Number.isInteger(v.contextK)
+        && v.contextK >= 1 && v.contextK <= 20000 ? v.contextK : null
+      const validOutput = v && typeof v.outputK === "number" && Number.isInteger(v.outputK)
+        && v.outputK >= 1 && v.outputK <= 20000 ? v.outputK : null
+      if (validContext !== null && validOutput !== null && validOutput <= validContext) {
+        contextK = validContext
+        outputK = validOutput
+        contextEditor.SetText(String(contextK))
+        outputEditor.SetText(String(outputK))
+      }
       deps.repaint()
     } catch { /* keep the defaults */ }
   }
@@ -56,7 +81,7 @@ function registerSettings(ctx, deps) {
   const loadProviders = async () => {
     const state = await modelPicker.load()
     catalogStatus = (state && state.catalogStatus) || "unreadable"
-    supportedCatalogVersion = (state && state.supportedCatalogVersion) || "v9"
+    supportedCatalogVersion = (state && state.supportedCatalogVersion) || "v10"
     catalogVersion = state ? state.catalogVersion : null
     deps.repaint()
   }
@@ -79,7 +104,10 @@ function registerSettings(ctx, deps) {
     ])
   })
 
+  // Only one banner may be visible: a stale success notice next to a new error
+  // misleads the user about whether the failed write took effect.
   const setError = (value) => {
+    notice = null
     error = value
     deps.repaint()
   }
@@ -93,6 +121,7 @@ function registerSettings(ctx, deps) {
   }
 
   const writeInterval = async (value) => {
+    notice = null
     const next = parseInterval(value)
     if (next === null) return
     const r = await queueConfig(() => rpc("setConfig", { refreshMinutes: next }))
@@ -106,6 +135,7 @@ function registerSettings(ctx, deps) {
   }
 
   const writeOverwrite = async (value) => {
+    notice = null
     // Send only the switch field so a concurrent interval write cannot be clobbered.
     const r = await queueConfig(() => rpc("setConfig", { overwrite_config: value }))
     const shown = applyWriteResult({ refreshMinutes: minutes, overwrite }, r, { refreshMinutes: minutes, overwrite_config: value })
@@ -116,13 +146,52 @@ function registerSettings(ctx, deps) {
   }
 
   const writeAutoActivities = async (value) => {
+    notice = null
     const r = await queueConfig(() => rpc("setConfig", { auto_activities: value }))
     if (r && typeof r.auto_activities === "boolean") autoActivities = r.auto_activities
     error = r && r.ok ? null : toChineseError(r && r.error, "无法保存自动参加活动开关")
     deps.repaint()
   }
 
+  const parseLimitK = (text) => {
+    if (typeof text !== "string" || !/^\d+$/.test(text)) return null
+    const n = Number(text)
+    return Number.isInteger(n) && n >= 1 && n <= 20000 ? n : null
+  }
+
+  const saveLimits = async () => {
+    // A double-click must not queue two full config rewrites.
+    if (writing.has("limits")) return
+    writing.add("limits")
+    notice = null
+    try {
+      const nextContext = parseLimitK(contextEditor.Text())
+      const nextOutput = parseLimitK(outputEditor.Text())
+      if (nextContext === null || nextOutput === null || nextOutput > nextContext) {
+        error = "模型限额须为 1 到 20000 的正整数（k），且输出限额不超过上下文限额"
+        return
+      }
+      const r = await queueConfig(() => rpc("setConfig", { contextK: nextContext, outputK: nextOutput }))
+      if (r && r.ok) {
+        contextK = typeof r.contextK === "number" ? r.contextK : nextContext
+        outputK = typeof r.outputK === "number" ? r.outputK : nextOutput
+        contextEditor.SetText(String(contextK))
+        outputEditor.SetText(String(outputK))
+        error = null
+        notice = "已保存，模型配置将在后台更新"
+      } else {
+        error = toChineseError(r && r.error, "无法保存模型限额")
+      }
+    } catch (e) {
+      error = toChineseError(errorText(e), "无法保存模型限额")
+    } finally {
+      writing.delete("limits")
+      deps.repaint()
+    }
+  }
+
   const addAccount = async (site) => {
+    notice = null
     try {
       const r = await rpc("login", { site })
       if (!r || !r.ok) {
@@ -167,6 +236,19 @@ function registerSettings(ctx, deps) {
       } catch (e) {
         setError(toChineseError(errorText(e), "无法删除账号"))
       }
+    } else if (action === "set-default") {
+      try {
+        const r = await rpc("switchAccount", { site: account.site, id: account.id })
+        if (!r || !r.ok) {
+          setError(toChineseError(r && r.error, "无法设为默认账号"))
+        } else {
+          // Clearing the snapshot first keeps a failed post-switch read from
+          // showing the previous default's numbers under the new default.
+          await store.clearSiteSnapshot(account.site).catch(() => {})
+        }
+      } catch (e) {
+        setError(toChineseError(errorText(e), "无法设为默认账号"))
+      }
     } else if (action === "clear") {
       try {
         const r = await rpc("renameAccount", { site: account.site, id: account.id, label: "" })
@@ -196,6 +278,7 @@ function registerSettings(ctx, deps) {
   const writeExcluded = async (m, excluded) => {
     if (writing.has(m.id)) return
     writing.add(m.id)
+    notice = null
     pendingModel = m.id
     deps.repaint()
     try {
@@ -218,6 +301,7 @@ function registerSettings(ctx, deps) {
       codebuddyId: id,
       onPick: async ({ provider, model }) => {
         if (typeof provider !== "string" || typeof model !== "string" || !provider || !model) return
+        notice = null
         try {
           const r = await queueConfig(() => rpc("setModelMapping", { codebuddyId: id, provider, model }))
           if (r && r.ok) {
@@ -381,6 +465,27 @@ function registerSettings(ctx, deps) {
     return section("models", "模型", rows)
   }
 
+  const limitsSection = () => section("limits", "模型限额（k）", [
+    ui.settingsRow(
+      { key: "context-limit", id: "codebuddy-quota-context-limit", title: "上下文限额（k）", description: "单位 k，1–20000，保存后立即生效" },
+      ui.field({ key: "context-limit", editor: contextEditor, w: 180, placeholder: "500" }),
+    ),
+    ui.settingsRow(
+      { key: "output-limit", id: "codebuddy-quota-output-limit", title: "输出限额（k）", description: "单位 k，不超过上下文限额，保存后立即生效" },
+      ui.field({ key: "output-limit", editor: outputEditor, w: 180, placeholder: "64" }),
+    ),
+    ui.settingsRow(
+      { key: "limits-save", id: "codebuddy-quota-limits-save", title: "保存后立即重写 opencode.jsonc 并更新模型配置" },
+      ui.button({
+        key: "save-limits",
+        text: writing.has("limits") ? "保存中…" : "保存",
+        variant: "contrast",
+        disabled: writing.has("limits"),
+        onPress: () => { void saveLimits() },
+      }),
+    ),
+  ])
+
   const advancedSection = () => section("advanced", "高级", [
     ui.settingsRow(
       { key: "overwrite", id: "codebuddy-quota-overwrite", title: "升级时覆盖配置", description: "升级插件时用新版默认值重置配置文件，会丢掉你改过的映射和过滤；一般不需要开" },
@@ -395,7 +500,8 @@ function registerSettings(ctx, deps) {
 
   const versionKey = () => [
     deps.changed ? deps.changed.Version() : "",
-    minutes, overwrite ? 1 : 0, autoActivities ? 1 : 0, sitesLoaded ? 1 : 0, accountError || "", error || "",
+    minutes, overwrite ? 1 : 0, autoActivities ? 1 : 0, sitesLoaded ? 1 : 0, accountError || "", error || "", notice || "",
+    contextEditor.Version(), outputEditor.Version(), contextK, outputK, writing.has("limits") ? 1 : 0,
     sites.map((s) => `${s.site}:${s.available ? 1 : 0}:${s.activeId || ""}:${(s.accounts || []).map((a) => `${a.id}=${a.label}`).join(",")}`).join(";"),
     models.map((m) => `${m.id}:${m.excluded ? 1 : 0}:${m.mapped ? 1 : 0}:${done[m.id] || ""}`).join(";"),
     catalogStatus, supportedCatalogVersion, catalogVersion || "",
@@ -413,9 +519,13 @@ function registerSettings(ctx, deps) {
         error
           ? ui.text(error, { key: "error", size: 12, color: "status-danger", py: 4, role: "alert" })
           : null,
+        notice
+          ? ui.text(notice, { key: "notice", size: 12, color: "status-success", py: 4 })
+          : null,
         refreshSection(),
         accountsSection(),
         mappingSection(),
+        limitsSection(),
         advancedSection(),
       ].filter(Boolean),
     )),

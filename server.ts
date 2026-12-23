@@ -22,8 +22,10 @@ import { claimCheckin, fetchCheckinStatus } from "./src/server/checkin"
 import { claimAllAccounts, type AccountRef } from "./src/server/checkin-all"
 import { isChecked, localDate, markChecked, readRecord } from "./src/server/checkin-record"
 import { scheduleStartupCheckin } from "./src/server/startup-checkin"
-import { createTravelWiring } from "./src/server/travel-wiring"
-import { isClaimedToday, markClaimed, markTraveling, readTravelRecord } from "./src/server/travel-record"
+import { createTravelSource } from "./src/server/travel-source"
+import { createTravelWiring, type TravelWiring } from "./src/server/travel-wiring"
+import { claimTravel, departTravel, getBuddyInfo, getTravelStatus } from "./src/server/travel"
+import { isClaimedToday, markClaimed, markTravelled, markTraveling, readTravelRecord } from "./src/server/travel-record"
 import { createRateLimitStore } from "./src/server/rate-limit-store"
 import { makeRpcHandlers } from "./src/server/rpc-handlers"
 import { anySignal, timeoutSignal } from "./src/server/signal"
@@ -131,10 +133,10 @@ export default Plugin.define({
     const rateLimitStore = createRateLimitStore()
 
     const source = createQuotaSource({
-      readForSite: (site, signal) => {
+      readForSite: (site, signal, accountId) => {
         const timeout = timeoutSignal(UPSTREAM_TIMEOUT_MS)
         return store
-          .ensureFresh(site)
+          .ensureFresh(site, accountId)
           .then((auth) =>
             fetchUpstream({ auth, signal: signal ? anySignal([signal, timeout]) : timeout }),
           )
@@ -142,10 +144,35 @@ export default Plugin.define({
     })
 
     const checkinSource = createCheckinSource({
-      authForSite: (site) => store.ensureFresh(site),
+      authForSite: (site, accountId) => store.ensureFresh(site, accountId),
       onChecked: (_site, accountId) => {
         markChecked(accountId, localDate(Date.now()))
       },
+    })
+
+    // Declared before travelSource so its callbacks can delegate to the wiring
+    // once the startup pass is created below.
+    let travelWiring: TravelWiring | undefined
+    const travelSource = createTravelSource({
+      authForSite: (site, accountId) => store.ensureFresh(site, accountId),
+      fetchStatus: async (auth, signal) => {
+        // A hung upstream travel GET must not stall the whole read RPC (single-flight
+        // would otherwise pin every later read to the same never-settling promise).
+        const timeout = timeoutSignal(UPSTREAM_TIMEOUT_MS)
+        const combined = signal ? anySignal([signal, timeout]) : timeout
+        const [buddy, status] = await Promise.all([
+          getBuddyInfo({ auth, signal: combined }),
+          getTravelStatus({ auth, signal: combined }),
+        ])
+        return { buddy, status }
+      },
+      departTravel: (auth, locationId) => departTravel({ auth, locationId }),
+      claimTravel: (auth, recordId) => claimTravel({ auth, recordId }),
+      isClaimedToday: (accountId, date) => isClaimedToday(readTravelRecord(), accountId, date),
+      markTravelled: (accountId, date) => { markTravelled(accountId, date) },
+      markClaimed: (accountId, date, info) => { markClaimed(accountId, date, info) },
+      onArriving: (event) => { travelWiring?.onArriving(event) },
+      onChange: (accountId) => { travelWiring?.cancel(accountId) },
     })
 
     /**
@@ -253,8 +280,8 @@ export default Plugin.define({
       source,
       log,
       rateLimitStore,
-      setSettings: (refreshMinutes, overwriteConfig, autoActivities) =>
-        setSettings({}, refreshMinutes, overwriteConfig, autoActivities),
+      setSettings: (refreshMinutes, overwriteConfig, autoActivities, contextK, outputK) =>
+        setSettings({}, refreshMinutes, overwriteConfig, autoActivities, contextK, outputK),
       setModelMapping: (id, mapping) => setModelMapping({}, id, mapping),
       setModelExcluded: (id, excluded) => setModelExcluded({}, id, excluded),
       getCatalog: (site) => catalogBySite.get(site) ?? null,
@@ -262,10 +289,16 @@ export default Plugin.define({
       readCatalogStatus: () => readCatalog(),
       loadConfig,
       afterLogin: async (site) => importSite(site, await importDeps()),
+      // A limits save rewrote the config, so re-import to apply it immediately.
+      afterSettingsChange: () => importModels(),
       onAccountChange: invalidateModels,
       checkin: checkinSource,
       checkinRecord: () => ({
         isChecked: (accountId, date) => isChecked(readRecord(), accountId, date),
+      }),
+      travel: travelSource,
+      travelRecord: () => ({
+        isClaimedToday: (accountId, date) => isClaimedToday(readTravelRecord(), accountId, date),
       }),
     })
 
@@ -294,7 +327,7 @@ export default Plugin.define({
     })
     // Parallel travel pass on the same startup boundary. runTravelAll itself
     // skips intl and enterprise accounts, so the full account list is safe here.
-    const travelWiring = createTravelWiring({
+    travelWiring = createTravelWiring({
       accounts: collectAccounts,
       fresh: (site, accountId) => store.ensureFresh(site, accountId),
       log,

@@ -9,9 +9,9 @@ import {
   storageDir,
 } from "../../src/server/models-dev"
 
-const V9_KEY = "models-dev:v9:catalog"
+const V10_KEY = "models-dev:v10:catalog"
 
-function v9Value(providers: unknown[], version = "2.6.6"): string {
+function v10Value(providers: unknown[], version = "2.6.6"): string {
   return JSON.stringify({
     updatedAt: 1,
     digest: "d",
@@ -47,8 +47,8 @@ describe("storageDir", () => {
 })
 
 describe("parseCatalogValue", () => {
-  it("decodes the v9 gzip+base64 array into the internal catalog", () => {
-    const parsed = parseCatalogValue(v9Value(DEEPSEEK_PROVIDER))
+  it("decodes the v10 gzip+base64 array into the internal catalog", () => {
+    const parsed = parseCatalogValue(v10Value(DEEPSEEK_PROVIDER))
     expect(parsed).toEqual({
       deepseek: {
         name: "DeepSeek",
@@ -68,7 +68,7 @@ describe("parseCatalogValue", () => {
   })
 
   it("places cache pricing under text.input.cache", () => {
-    const parsed = parseCatalogValue(v9Value(DEEPSEEK_PROVIDER))
+    const parsed = parseCatalogValue(v10Value(DEEPSEEK_PROVIDER))
     expect(parsed?.deepseek?.models?.["deepseek-v4"]?.cost?.text?.input?.cache).toEqual({
       read: 0.003,
       write: 0,
@@ -91,7 +91,7 @@ describe("parseCatalogValue", () => {
 
 describe("catalogVersionOf", () => {
   it("reads the outer version field", () => {
-    expect(catalogVersionOf(v9Value([]))).toBe("2.6.6")
+    expect(catalogVersionOf(v10Value([]))).toBe("2.6.6")
   })
   it("returns null when the version field is absent", () => {
     expect(catalogVersionOf(JSON.stringify({ base: "x" }))).toBe(null)
@@ -99,15 +99,15 @@ describe("catalogVersionOf", () => {
 })
 
 describe("readCatalog", () => {
-  it("returns ok with the parsed catalog when the v9 key holds a valid catalog", () => {
+  it("returns ok with the parsed catalog when the v10 key holds a valid catalog", () => {
     const result = readCatalog({
-      listKeys: () => [V9_KEY],
-      readValue: () => v9Value(DEEPSEEK_PROVIDER),
+      listKeys: () => [V10_KEY],
+      readValue: () => v10Value(DEEPSEEK_PROVIDER),
     })
     expect(result.status).toBe("ok")
     expect(result.catalog).not.toBe(null)
     expect(result.catalog?.deepseek?.name).toBe("DeepSeek")
-    expect(result.catalogVersion).toBe("v9（2.6.6）")
+    expect(result.catalogVersion).toBe("v10（2.6.6）")
   })
 
   it("returns missing when no models-dev catalog key exists", () => {
@@ -127,9 +127,9 @@ describe("readCatalog", () => {
     expect(result.catalogVersion).toBe("v4（2.6.6）")
   })
 
-  it("returns unreadable when the v9 key exists but the value is corrupt", () => {
+  it("returns unreadable when the v10 key exists but the value is corrupt", () => {
     const result = readCatalog({
-      listKeys: () => [V9_KEY],
+      listKeys: () => [V10_KEY],
       readValue: () => "not json",
     })
     expect(result.status).toBe("unreadable")
@@ -149,8 +149,8 @@ describe("readModelsDevCatalog", () => {
   })
   it("returns the catalog on success", () => {
     const result = readModelsDevCatalog({
-      listKeys: () => [V9_KEY],
-      readValue: () => v9Value(DEEPSEEK_PROVIDER),
+      listKeys: () => [V10_KEY],
+      readValue: () => v10Value(DEEPSEEK_PROVIDER),
     })
     expect(result?.deepseek?.name).toBe("DeepSeek")
   })

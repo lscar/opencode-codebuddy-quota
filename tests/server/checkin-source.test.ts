@@ -2,6 +2,7 @@ import { describe, expect, it } from "bun:test"
 import { createCheckinSource } from "../../src/server/checkin-source"
 import type { ClaimResult, CheckinStatus } from "../../src/server/checkin"
 import type { SiteAuth } from "../../src/server/login"
+import type { Site } from "../../src/shared"
 
 const auth: SiteAuth = {
   id: "cn:u1", accessToken: "jwt", refreshToken: "r1",
@@ -170,5 +171,72 @@ describe("createCheckinSource", () => {
     expect(r.active).toBe(false)
     expect(r.error).toBeNull()
     expect(statusCalls).toBe(0)
+  })
+
+  it("isolates the cache by account: two accounts fetch their own status without overwriting each other", async () => {
+    const authCalls: Array<{ site: Site; accountId?: string }> = []
+    const statusCalls: SiteAuth[] = []
+    const src = createCheckinSource({
+      authForSite: async (site, accountId) => {
+        authCalls.push({ site, accountId })
+        return { ...auth, id: accountId ?? site }
+      },
+      fetchStatus: async ({ auth: a }) => {
+        statusCalls.push(a)
+        return status({ checkedInToday: a.id === "cn:A" })
+      },
+    })
+    const a = await src.read("cn", undefined, "cn:A")
+    const b = await src.read("cn", undefined, "cn:B")
+    expect(a.checkedInToday).toBe(true)
+    expect(b.checkedInToday).toBe(false)
+    expect(authCalls).toEqual([
+      { site: "cn", accountId: "cn:A" },
+      { site: "cn", accountId: "cn:B" },
+    ])
+    expect(statusCalls.map((a) => a.id)).toEqual(["cn:A", "cn:B"])
+    // Second reads hit each account's own cache; neither overwrites the other.
+    const a2 = await src.read("cn", undefined, "cn:A")
+    const b2 = await src.read("cn", undefined, "cn:B")
+    expect(a2.checkedInToday).toBe(true)
+    expect(b2.checkedInToday).toBe(false)
+    expect(authCalls.length).toBe(2)
+  })
+
+  it("claim(site, accountId) uses that account's reading and reports its id to onChecked", async () => {
+    const checked: string[] = []
+    const src = createCheckinSource({
+      authForSite: async (_site, accountId) => ({ ...auth, id: accountId ?? "cn" }),
+      fetchStatus: async () => status({ active: true, checkedInToday: false }),
+      claim: async () => ({ ok: true as const, alreadyCheckedIn: false, credit: 150 }),
+      onChecked: (site, accountId) => { checked.push(`${site}:${accountId}`) },
+    })
+    expect(await src.claim("cn", "cn:B")).toEqual({ ok: true, alreadyCheckedIn: false, credit: 150 })
+    expect(checked).toEqual(["cn:cn:B"])
+    // B's cache now holds the claimed reading; A was never populated from B's claim.
+    const b = await src.read("cn", undefined, "cn:B")
+    expect(b.checkedInToday).toBe(true)
+    expect(b.credit).toBe(150)
+  })
+
+  it("reset(site, accountId) clears only that account's cache", async () => {
+    let statusCalls = 0
+    const src = createCheckinSource({
+      authForSite: async (_site, accountId) => ({ ...auth, id: accountId ?? "cn" }),
+      fetchStatus: async () => { statusCalls += 1; return status({ checkedInToday: statusCalls === 1 }) },
+    })
+    const a = await src.read("cn", undefined, "cn:A") // statusCalls=1 -> checkedInToday true
+    const b = await src.read("cn", undefined, "cn:B") // statusCalls=2 -> checkedInToday false
+    expect(a.checkedInToday).toBe(true)
+    expect(b.checkedInToday).toBe(false)
+    src.reset("cn", "cn:A")
+    // B must still be served from its own untouched cache (no upstream call).
+    const b2 = await src.read("cn", undefined, "cn:B")
+    expect(b2.checkedInToday).toBe(false)
+    expect(statusCalls).toBe(2)
+    // A must refetch after its cache was reset; statusCalls=3 -> checkedInToday false.
+    const a2 = await src.read("cn", undefined, "cn:A")
+    expect(a2.checkedInToday).toBe(false)
+    expect(statusCalls).toBe(3)
   })
 })

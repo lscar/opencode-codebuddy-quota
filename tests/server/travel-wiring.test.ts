@@ -49,6 +49,7 @@ interface Scheduled {
 }
 
 function harness(opts: {
+  accounts?: AccountRef[]
   accountStatus: () => TravelStatusInfo
   claim?: (auth: SiteAuth, recordId: number) => Promise<{ credit: number }>
   isClaimedToday?: (accountId: string, date: string) => boolean
@@ -88,7 +89,7 @@ function harness(opts: {
   }
 
   const deps: TravelWiringDeps = {
-    accounts: () => ACCOUNTS,
+    accounts: () => opts.accounts ?? ACCOUNTS,
     fresh: async (_site: Site, accountId: string) => mkAuth(accountId),
     log: (m: string) => { logs.push(m) },
     onChange: () => { changes += 1 },
@@ -265,6 +266,45 @@ describe("createTravelWiring", () => {
 
     h.wiring.cancel()
     expect(h.scheduled.every((s) => s.cleared)).toBe(true)
+  })
+
+  it("cancel(accountId) clears only that account's timer", async () => {
+    const h = harness({
+      accounts: [
+        { site: "cn", auth: mkAuth("cn:A") },
+        { site: "cn", auth: mkAuth("cn:B") },
+      ],
+      accountStatus: () => status({ arriveAt: NOW + 2 * HOUR, serverNow: NOW }),
+    })
+    await h.wiring.run()
+    expect(h.departed.map((d) => d.id)).toEqual(["cn:A", "cn:B"])
+    expect(h.scheduled.length).toBe(2)
+
+    h.wiring.cancel("cn:A")
+    expect(h.scheduled[0].cleared).toBe(true)
+    expect(h.scheduled[1].cleared).toBe(false)
+
+    h.wiring.cancel()
+    expect(h.scheduled.every((s) => s.cleared)).toBe(true)
+  })
+
+  it("onArriving delegates to scheduler.schedule for the event's account", async () => {
+    const h = harness({ accountStatus: () => status({ arriveAt: NOW + 2 * HOUR, serverNow: NOW }) })
+    h.wiring.onArriving({
+      accountId: "cn:C",
+      site: "cn",
+      arriveAt: NOW + HOUR,
+      serverNow: NOW,
+      durationHours: 2,
+    })
+
+    expect(h.scheduled.length).toBe(1)
+    expect(h.scheduled[0].ms).toBe(HOUR)
+    expect(h.scheduled[0].cleared).toBe(false)
+
+    h.setStatus(() => status({ state: "arrived", recordId: 42 }))
+    await h.fireNewest()
+    expect(h.claimed).toEqual([{ id: "cn:C", recordId: 42 }])
   })
 
   it("claimOnce persists claimed after a timer claim so a later run() makes no API calls", async () => {

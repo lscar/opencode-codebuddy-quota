@@ -20,6 +20,7 @@ const KNOWN_ERRORS = {
   "overwrite_config must be a boolean": "覆盖配置开关须为布尔值",
   "auto_activities must be a boolean": "自动参加活动开关须为布尔值",
   "auto_checkin must be a boolean": "自动参加活动开关须为布尔值",
+  "model limits must be integers from 1 to 20000 and output <= context": "模型限额须为 1 到 20000 的正整数（k），且输出限额不超过上下文限额",
   "active account cannot be removed": "当前账号不可删除，请先切换到其他账号",
   "no such account": "账号不存在",
   "could not write the config": "写入配置失败",
@@ -63,7 +64,8 @@ function accountActionOptions(isActive) {
   if (isActive) {
     return [...base, { title: "删除账号（当前账号不可删）", value: "remove-disabled", description: "请先切换到其他账号再删除" }]
   }
-  return [...base, { title: "删除账号", value: "remove" }]
+  // Only a non-default account can be promoted; the default account has no such action.
+  return [...base, { title: "设为默认使用账号", value: "set-default" }, { title: "删除账号", value: "remove" }]
 }
 
 /** The refresh-interval choices offered in the select. */

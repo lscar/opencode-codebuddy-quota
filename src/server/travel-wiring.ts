@@ -11,7 +11,7 @@ import {
   type BuddyInfoResult,
   type TravelStatusInfo,
 } from "./travel"
-import { runTravelAll } from "./travel-all"
+import { runTravelAll, type TravelArrivingEvent } from "./travel-all"
 import type { SiteAuth } from "./login"
 import type { Site } from "../shared"
 
@@ -35,7 +35,8 @@ export interface TravelWiringDeps {
 
 export interface TravelWiring {
   run(): Promise<void>
-  cancel(): void
+  cancel(accountId?: string): void
+  onArriving(event: TravelArrivingEvent): void
 }
 
 /**
@@ -137,6 +138,8 @@ export function createTravelWiring(deps: TravelWiringDeps): TravelWiring {
 
   return {
     run,
-    cancel: () => scheduler.cancel(),
+    cancel: (accountId?: string) => scheduler.cancel(accountId),
+    onArriving: (event) =>
+      scheduler.schedule(event.accountId, event.arriveAt, event.serverNow, event.durationHours),
   }
 }

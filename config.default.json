@@ -39,5 +39,7 @@
   "package_version": "2.0.90",
   "overwrite_config": false,
   "refresh_minutes": 10,
-  "auto_activities": true
+  "auto_activities": true,
+  "model_context_k": 500,
+  "model_output_k": 64
 }

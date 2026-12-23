@@ -295,4 +295,99 @@ describe("createQuotaSource", () => {
     await src.read("cn", controller.signal)
     expect(seen).toBe(controller.signal)
   })
+
+  it("isolates the cache by account: two accounts fetch their own numbers without overwriting each other", async () => {
+    const calls: Array<{ site: Site; accountId?: string }> = []
+    const src = createQuotaSource({
+      readForSite: async (site, _signal, accountId) => {
+        calls.push({ site, accountId })
+        return reading(accountId === "cn:A" ? 6000 : 1000)
+      },
+    })
+    const a = await src.read("cn", undefined, "cn:A")
+    const b = await src.read("cn", undefined, "cn:B")
+    expect(a.remaining).toBe(6000)
+    expect(b.remaining).toBe(1000)
+    expect(calls).toEqual([
+      { site: "cn", accountId: "cn:A" },
+      { site: "cn", accountId: "cn:B" },
+    ])
+    // Second reads hit each account's own cache; neither overwrites the other.
+    const a2 = await src.read("cn", undefined, "cn:A")
+    const b2 = await src.read("cn", undefined, "cn:B")
+    expect(a2.remaining).toBe(6000)
+    expect(b2.remaining).toBe(1000)
+    expect(a2.cached).toBe(true)
+    expect(b2.cached).toBe(true)
+    expect(calls.length).toBe(2)
+  })
+
+  it("clearFailure on one account only forces that account to refetch", async () => {
+    const calls: Array<string | undefined> = []
+    const src = createQuotaSource({
+      readForSite: async (_site, _signal, accountId) => {
+        calls.push(accountId)
+        return reading(accountId === "cn:A" ? 6000 : 1000)
+      },
+    })
+    await src.read("cn", undefined, "cn:A")
+    await src.read("cn", undefined, "cn:B")
+    expect(calls.length).toBe(2)
+    src.clearFailure("cn", "cn:A")
+    // B must still be served from its own untouched cache (no upstream call).
+    const b = await src.read("cn", undefined, "cn:B")
+    expect(b.cached).toBe(true)
+    expect(b.remaining).toBe(1000)
+    expect(calls.length).toBe(2)
+    // A must refetch after its failure state was cleared.
+    const a = await src.read("cn", undefined, "cn:A")
+    expect(a.cached).toBe(false)
+    expect(a.remaining).toBe(6000)
+    expect(calls).toEqual(["cn:A", "cn:B", "cn:A"])
+  })
+
+  it("keeps single-flight per account: A's hanging read does not block B", async () => {
+    let resolveA!: (r: ReturnType<typeof reading>) => void
+    let calls = 0
+    const src = createQuotaSource({
+      readForSite: async (_site, _signal, accountId) => {
+        calls += 1
+        if (accountId === "cn:A") return new Promise((resolve) => { resolveA = resolve })
+        return reading(1000)
+      },
+    })
+    const pA = src.read("cn", undefined, "cn:A")
+    // Let A's load start and register its in-flight slot before B reads.
+    await Promise.resolve()
+    const pB = src.read("cn", undefined, "cn:B")
+    // B must complete on its own even while A is still hanging.
+    const b = await Promise.race([
+      pB,
+      new Promise<never>((_, reject) => setTimeout(() => reject(new Error("B was blocked by A")), 200)),
+    ])
+    expect(b.remaining).toBe(1000)
+    resolveA(reading(6000))
+    expect((await pA).remaining).toBe(6000)
+    expect(calls).toBe(2)
+  })
+
+  it("passes accountId to readForSite as the third argument", async () => {
+    let seen: string | undefined
+    const src = createQuotaSource({
+      readForSite: async (_site, _signal, accountId) => { seen = accountId; return reading(6000) },
+    })
+    await src.read("cn", undefined, "cn:A")
+    expect(seen).toBe("cn:A")
+  })
+
+  it("omitted accountId keeps the legacy per-site cache key", async () => {
+    let calls = 0
+    const src = createQuotaSource({
+      readForSite: async () => { calls += 1; return reading(6000) },
+    })
+    await src.read("cn")
+    // An explicit accountId equal to the site maps to the same `${site}:${site}` key.
+    await src.read("cn", undefined, "cn")
+    expect(calls).toBe(1)
+  })
 })

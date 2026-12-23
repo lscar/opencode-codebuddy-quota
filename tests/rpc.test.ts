@@ -6,11 +6,11 @@ describe("CodebuddyQuota contract", () => {
     expect(CodebuddyQuota.id).toBe("codebuddy-quota")
     expect(Object.keys(CodebuddyQuota.methods)).toEqual([
       "read", "login", "config", "setConfig", "setModelMapping", "setModelExcluded", "listModels", "listUnmapped", "listModelsDev",
-      "checkinClaim", "listAccounts", "switchAccount", "renameAccount", "removeAccount",
+      "checkinClaim", "travelClaim", "travelDepart", "listAccounts", "switchAccount", "renameAccount", "removeAccount",
     ])
   })
 
-  it("config has no input keys and returns a required refreshMinutes number", () => {
+  it("config has no input keys and returns settings plus model limits", () => {
     const config = CodebuddyQuota.methods.config as unknown as {
       input: { properties: Record<string, unknown>; additionalProperties: boolean }
       output: {
@@ -23,17 +23,24 @@ describe("CodebuddyQuota contract", () => {
     expect(Object.keys(config.input.properties ?? {})).toEqual([])
     expect(config.input.additionalProperties).toBe(false)
     expect(config.output.additionalProperties).toBe(false)
-    expect(config.output.required).toEqual(["refreshMinutes", "overwrite_config", "auto_activities"])
-    expect(Object.keys(config.output.properties)).toEqual(["refreshMinutes", "overwrite_config", "auto_activities"])
+    expect(config.output.required).toEqual([
+      "refreshMinutes", "overwrite_config", "auto_activities", "contextK", "outputK",
+    ])
+    expect(Object.keys(config.output.properties)).toEqual([
+      "refreshMinutes", "overwrite_config", "auto_activities", "contextK", "outputK",
+    ])
   })
 
 
-  it("read input accepts an optional site and rejects other keys", () => {
+  it("read input accepts an optional site and accountId and rejects other keys", () => {
     const input = CodebuddyQuota.methods.read.input as {
-      properties: Record<string, unknown>
+      properties: Record<string, Record<string, unknown>>
+      required?: string[]
       additionalProperties: boolean
     }
-    expect(Object.keys(input.properties)).toEqual(["site"])
+    expect(Object.keys(input.properties)).toEqual(["site", "accountId"])
+    expect(input.properties.accountId.type).toEqual(["string", "null"])
+    expect(input.required ?? []).toEqual([])
     expect(input.additionalProperties).toBe(false)
   })
 
@@ -47,8 +54,27 @@ describe("CodebuddyQuota contract", () => {
     expect(out.required).toContain("site")
     expect(out.required).toContain("sites")
     expect(Object.keys(out.properties).sort()).toEqual([
-      "ageSeconds", "cached", "checkin", "cycleEnd", "cycleStart", "error", "fetchedAt", "ok", "rateLimits", "remaining", "resetAt", "site", "sites", "stale", "total", "used",
+      "ageSeconds", "cached", "checkin", "cycleEnd", "cycleStart", "error", "fetchedAt", "ok", "rateLimits", "remaining", "resetAt", "site", "sites", "stale", "total", "travel", "used",
     ])
+    expect(out.required).not.toContain("travel")
+    const travel = out.properties.travel as unknown as {
+      type: string[]
+      properties: Record<string, Record<string, unknown>>
+      required: string[]
+      additionalProperties: boolean
+    }
+    expect(travel.type).toEqual(["object", "null"])
+    expect(travel.additionalProperties).toBe(false)
+    expect(travel.required).toEqual([
+      "site", "active", "state", "canDepart", "canClaim", "rewardCredit", "arriveAt", "fetchedAt", "stale", "error",
+    ])
+    expect(Object.keys(travel.properties).sort()).toEqual([
+      "active", "arriveAt", "canClaim", "canDepart", "error", "fetchedAt", "rewardCredit", "site", "stale", "state",
+    ])
+    expect(travel.properties.state.enum).toEqual(["idle", "traveling", "arrived", "done"])
+    expect(travel.properties.arriveAt.type).toEqual(["number", "null"])
+    expect(travel.properties.fetchedAt.type).toEqual(["string", "null"])
+    expect(travel.properties.error.type).toEqual(["string", "null"])
     const rateLimits = out.properties.rateLimits as unknown as {
       items: { required: string[]; properties: Record<string, unknown>; additionalProperties: boolean }
     }
@@ -82,27 +108,67 @@ describe("settings RPC methods", () => {
       output: Schema
     }
 
-  it("setConfig bounds refreshMinutes to 1..30 and returns ok/refreshMinutes/error", () => {
+  it("setConfig bounds refreshMinutes to 1..30 and model limits to 1..20000", () => {
     const s = m("setConfig")
     const rm = s.input.properties.refreshMinutes
     expect(rm.type).toBe("integer")
     expect(rm.minimum).toBe(1)
     expect(rm.maximum).toBe(30)
-    expect(Object.keys(s.input.properties).sort()).toEqual(["auto_activities", "overwrite_config", "refreshMinutes"])
+    for (const key of ["contextK", "outputK"]) {
+      expect(s.input.properties[key].type).toBe("integer")
+      expect(s.input.properties[key].minimum).toBe(1)
+      expect(s.input.properties[key].maximum).toBe(20000)
+      expect(s.output.properties[key].type).toBe("number")
+    }
+    expect(Object.keys(s.input.properties).sort()).toEqual([
+      "auto_activities", "contextK", "outputK", "overwrite_config", "refreshMinutes",
+    ])
     expect(s.input.required).toEqual([])
     expect(s.input.additionalProperties).toBe(false)
-    expect(Object.keys(s.output.properties).sort()).toEqual(["auto_activities", "error", "ok", "overwrite_config", "refreshMinutes"])
-    expect(s.output.required.sort()).toEqual(["auto_activities", "error", "ok", "overwrite_config", "refreshMinutes"])
+    expect(Object.keys(s.output.properties).sort()).toEqual([
+      "auto_activities", "contextK", "error", "ok", "outputK", "overwrite_config", "refreshMinutes",
+    ])
+    expect(s.output.required.sort()).toEqual([
+      "auto_activities", "contextK", "error", "ok", "outputK", "overwrite_config", "refreshMinutes",
+    ])
     expect(s.output.additionalProperties).toBe(false)
   })
 
   it("checkinClaim and account methods declare their required inputs", () => {
+    expect(Object.keys(m("checkinClaim").input.properties).sort()).toEqual(["accountId", "site"])
+    expect(m("checkinClaim").input.properties.accountId.type).toEqual(["string", "null"])
     expect(m("checkinClaim").input.required).toEqual(["site"])
+    expect(m("checkinClaim").input.additionalProperties).toBe(false)
     expect(m("checkinClaim").output.required).toEqual(["ok", "alreadyCheckedIn", "credit", "error"])
     expect(m("switchAccount").input.required).toEqual(["site", "id"])
     expect(m("renameAccount").input.required).toEqual(["site", "id", "label"])
     expect(m("removeAccount").input.required).toEqual(["site", "id"])
     expect(m("listAccounts").output.required).toEqual(["sites"])
+  })
+
+  it("travelClaim takes site + optional accountId and returns ok/credit/error", () => {
+    const s = m("travelClaim")
+    expect(Object.keys(s.input.properties).sort()).toEqual(["accountId", "site"])
+    expect(s.input.properties.accountId.type).toEqual(["string", "null"])
+    expect(s.input.required).toEqual(["site"])
+    expect(s.input.additionalProperties).toBe(false)
+    expect(Object.keys(s.output.properties).sort()).toEqual(["credit", "error", "ok"])
+    expect(s.output.required).toEqual(["ok", "credit", "error"])
+    expect(s.output.properties.credit.type).toBe("number")
+    expect(s.output.properties.error.type).toEqual(["string", "null"])
+    expect(s.output.additionalProperties).toBe(false)
+  })
+
+  it("travelDepart takes site + optional accountId and returns ok/error", () => {
+    const s = m("travelDepart")
+    expect(Object.keys(s.input.properties).sort()).toEqual(["accountId", "site"])
+    expect(s.input.properties.accountId.type).toEqual(["string", "null"])
+    expect(s.input.required).toEqual(["site"])
+    expect(s.input.additionalProperties).toBe(false)
+    expect(Object.keys(s.output.properties).sort()).toEqual(["error", "ok"])
+    expect(s.output.required).toEqual(["ok", "error"])
+    expect(s.output.properties.error.type).toEqual(["string", "null"])
+    expect(s.output.additionalProperties).toBe(false)
   })
 
   it("setModelExcluded takes codebuddyId/excluded and returns ok/error", () => {

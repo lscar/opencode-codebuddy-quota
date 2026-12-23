@@ -109,6 +109,12 @@ export async function getBuddyInfo(opts: TravelCallOptions): Promise<BuddyInfoRe
   return { hasBuddy: true, buddyName }
 }
 
+/** Upstream timestamps are epoch seconds; downstream timers and the GUI use epoch ms. */
+const epochMs = (v: unknown): number => {
+  const seconds = num(v)
+  return seconds === null ? 0 : Math.round(seconds * 1000)
+}
+
 export async function getTravelStatus(opts: TravelCallOptions): Promise<TravelStatusInfo> {
   const data = await call("GET", TRAVEL_STATUS_PATH, opts)
   return {
@@ -116,9 +122,9 @@ export async function getTravelStatus(opts: TravelCallOptions): Promise<TravelSt
     recordId: num(data.record_id) ?? 0,
     dailyLimitReached: data.daily_limit_reached === true,
     rewardCredit: num(data.reward_credit) ?? 0,
-    departAt: num(data.depart_at) ?? 0,
-    arriveAt: num(data.arrive_at) ?? 0,
-    serverNow: num(data.server_now) ?? 0,
+    departAt: epochMs(data.depart_at),
+    arriveAt: epochMs(data.arrive_at),
+    serverNow: epochMs(data.server_now),
     durationHours: num(data.duration_hours) ?? 0,
   }
 }

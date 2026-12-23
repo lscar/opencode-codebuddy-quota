@@ -72,7 +72,17 @@ module.exports = plugin.defineWindow((ctx) => {
       }
     } catch { /* keep the default */ }
     armTimer()
-    await store.refresh()
+    // The first read must target a site that actually has an account. `read`
+    // cannot tell us: a failed read swaps `sites` for the default empty shells,
+    // so only `listAccounts` (which always returns the real list) can show
+    // that only intl has a default account while cn would stay on "—".
+    let boot = null
+    try {
+      const list = await rpc("listAccounts", {})
+      boot = store.bootstrapSite(list && list.sites)
+    } catch { /* fall back to cn */ }
+    if (boot === "cn" || boot === "intl") await store.setViewSite(boot)
+    else await store.refresh({ site: "cn" })
   })
 
   // The dialog and settings page share the store, the signal and the RPC.

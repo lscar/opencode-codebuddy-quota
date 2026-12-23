@@ -29,8 +29,21 @@ export interface BuildModelsDeps {
  * One size for every model, regardless of what either the server or models.dev
  * declares. CodeBuddy bills the same credits per token whatever the model's
  * nominal window, so per-model limits only made the picker lie about capacity.
+ * The user can override the window in codebuddy-quota.json; a hand-edited or
+ * stale config object falls back to the shipped defaults rather than producing
+ * nonsensical limits.
  */
-const LIMIT = { context: 500_000, output: 64_000 } as const
+function limitFor(config: QuotaConfig): { context: number; output: number } {
+  const contextK = config.model_context_k
+  const outputK = config.model_output_k
+  const valid =
+    Number.isInteger(contextK) && contextK >= 1 && contextK <= 20_000 &&
+    Number.isInteger(outputK) && outputK >= 1 && outputK <= 20_000 &&
+    outputK <= contextK
+  return valid
+    ? { context: contextK * 1000, output: outputK * 1000 }
+    : { context: 500_000, output: 64_000 }
+}
 
 /**
  * The catalog declares `Hy4 flash` twice (free and paid) and `Hy4` once. Only
@@ -79,6 +92,7 @@ export function unmappedModels(
 export function buildModels(deps: BuildModelsDeps): readonly ImportedModel[] {
   const { config, modelsDev, log } = deps
   const excluded = new Set(config.excluded_models)
+  const limit = limitFor(config)
 
   // A model the user has not mapped is still offered: a new CodeBuddy model is
   // usable before anyone writes a models.dev mapping for it. It stays unpriced
@@ -115,7 +129,7 @@ export function buildModels(deps: BuildModelsDeps): readonly ImportedModel[] {
       id: model.id,
       name: model.name,
       cost: resolveCost(model, mapping, modelsDev, log),
-      limit: { context: LIMIT.context, output: LIMIT.output },
+      limit,
       imageInput: model.imageInput,
       efforts,
       defaultEffort,

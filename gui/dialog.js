@@ -36,18 +36,19 @@ function registerDialog(ctx, deps) {
   const { ui, store, Dialog, Composer, helpers: H } = deps
 
   // Dialog-local state; read inside buildRoot, which the host calls on every
-  // repaint of the dialog body.
-  let selectedSite = null // optimistic tag choice until the store reports it
+  // repaint of the dialog body. The displayed site/account live in the store
+  // (viewSite/viewId), so the dialog keeps no optimistic copy of them.
   let busy = false
   let loggingSite = null
   let claiming = false
+  let claimingTravel = false
+  let departingTravel = false
   let switchingId = null
   let removingId = null
   let actionError = null
   let refreshSeq = 0
 
-  const currentMainSite = () => (store.read().site === "intl" ? "intl" : "cn")
-  const site = () => selectedSite || currentMainSite()
+  const site = () => store.viewSite()
   const hasSnapshot = () => {
     const s = site()
     return !!store.snapshots()[s] || store.read().site === s
@@ -76,9 +77,10 @@ function registerDialog(ctx, deps) {
       + rl.others.map((r) => `o:${r.site}:${r.model}:${H.countdown(r.unlockAt, nowMs)}`).join(",")
     return [
       deps.changed.Version(), q.status, q.site, q.remaining, q.used, q.total, q.usedPct, q.timePct, q.diff,
-      q.resetAt, q.error, q.ageSeconds, H.checkinKey(q.checkin), rlSig, store.pendingSite() || "",
-      actionError || "", loggingSite || "", claiming ? 1 : 0, switchingId || "", removingId || "", busy ? 1 : 0,
-      site(), H.siteUnavailable(q.sites, site()) ? 1 : 0, snapKey(q.sites),
+      q.resetAt, q.error, q.ageSeconds, H.checkinKey(q.checkin), H.travelKey(q.travel), rlSig, store.pendingSite() || "",
+      actionError || "", loggingSite || "", claiming ? 1 : 0, claimingTravel ? 1 : 0, departingTravel ? 1 : 0,
+      switchingId || "", removingId || "", busy ? 1 : 0,
+      site(), store.displayAccount(site()) || "", H.siteUnavailable(q.sites, site()) ? 1 : 0, snapKey(q.sites),
     ].join("|")
   }
 
@@ -96,16 +98,8 @@ function registerDialog(ctx, deps) {
   const select = (s) => {
     if (s === site()) return
     actionError = null
-    selectedSite = s
-    void refresh(s)
+    void store.setViewSite(s)
   }
-
-  // Store updates: drop the optimistic choice once the store settled on it.
-  // The store fires the shared signal itself, which repaints the dialog.
-  store.subscribe((q) => {
-    if (selectedSite !== null && q && q.site === selectedSite && store.pendingSite() === null) selectedSite = null
-    deps.repaint()
-  })
 
   const login = async (s) => {
     if (loggingSite) return
@@ -129,12 +123,44 @@ function registerDialog(ctx, deps) {
     actionError = null
     deps.repaint()
     try {
-      const r = await store.claimCheckin(site())
+      const r = await store.claimCheckin(site(), store.displayAccount(site()))
       if (!r.ok) actionError = r.error || "签到失败，请重试"
     } catch (e) {
       actionError = String((e && e.message) || e)
     } finally {
       claiming = false
+      deps.repaint()
+    }
+  }
+
+  const claimTravel = async () => {
+    if (claimingTravel) return
+    claimingTravel = true
+    actionError = null
+    deps.repaint()
+    try {
+      const r = await store.claimTravel(site(), store.displayAccount(site()))
+      if (!r.ok) actionError = r.error || "领取失败，请重试"
+    } catch (e) {
+      actionError = String((e && e.message) || e)
+    } finally {
+      claimingTravel = false
+      deps.repaint()
+    }
+  }
+
+  const departTravel = async () => {
+    if (departingTravel) return
+    departingTravel = true
+    actionError = null
+    deps.repaint()
+    try {
+      const r = await store.departTravel(site(), store.displayAccount(site()))
+      if (!r.ok) actionError = r.error || "派出失败，请重试"
+    } catch (e) {
+      actionError = String((e && e.message) || e)
+    } finally {
+      departingTravel = false
       deps.repaint()
     }
   }
@@ -145,10 +171,12 @@ function registerDialog(ctx, deps) {
     actionError = null
     deps.repaint()
     try {
-      const r = await store.switchAccount(site(), id)
-      if (!r.ok) actionError = r.error || "切换账号失败，请重试"
+      // Viewing an account is a display change only: never switch the
+      // credential/default account from the dialog. setViewAccount only
+      // resolves on success and throws otherwise, so a catch covers failure.
+      await store.setViewAccount(site(), id)
     } catch (e) {
-      actionError = String((e && e.message) || e)
+      actionError = "查看账号失败，请重试"
     } finally {
       switchingId = null
       deps.repaint()
@@ -233,11 +261,14 @@ function registerDialog(ctx, deps) {
   const buildAccountRow = (info) => {
     const row = H.accountRow(info)
     const chips = []
+    const displayed = store.displayAccount(info.site)
     for (const a of row.accounts) {
-      const active = a.id === info.activeId
+      // Highlight the account whose data is on screen; keep the delete badge
+      // guarded by the default account (the backend refuses to remove it).
+      const active = a.id === displayed
       const busyAcct = switchingId === a.id || removingId === a.id
-      // Each account is a roomy pill; non-active ones get a small ❌ pinned to
-      // the top-right corner. The active account has no delete affordance (the
+      // Each account is a roomy pill; non-default ones get a small ❌ pinned to
+      // the top-right corner. The default account has no delete affordance (the
       // backend refuses to remove it), matching the settings page.
       const accountPill = ui.row({
         key: `acct:${a.id}`,
@@ -256,8 +287,9 @@ function registerDialog(ctx, deps) {
         pressScale: 0.97,
         disabled: busyAcct,
         onPress: () => { void switchTo(a.id) },
+        help: active ? `${a.label}（当前查看）` : `查看该账号 ${a.label}`,
       }, [
-        ui.text(switchingId === a.id ? "切换中…" : a.label, {
+        ui.text(switchingId === a.id ? "查看中…" : a.label, {
           key: "label",
           size: 12,
           weight: "semibold",
@@ -265,10 +297,10 @@ function registerDialog(ctx, deps) {
         }),
       ])
       const children = [accountPill]
-      if (!active) {
-        // A circular ❌ badge overlaps the pill's top-right corner. Stopping the
-        // press here is handled by the host's nested-hit testing; it does not
-        // trigger the pill's switchAccount handler.
+      if (a.id !== info.activeId) {
+        // A circular ❌ badge overlaps the pill's top-right corner. Presses on
+        // the badge belong to its own handler; the pill's view-account handler
+        // never fires for them.
         children.push(ui.row({
           key: `acct-del:${a.id}`,
           label: `删除账号 ${a.label}`,
@@ -536,6 +568,25 @@ function registerDialog(ctx, deps) {
         ].filter(Boolean)))
       }
 
+      const tl = H.travelLabel(v.travel)
+      if (tl) {
+        out.push(ui.row({ key: "travel", w: "full", justify: "between", align: "center", mt: 10, py: 2 }, [
+          ui.text(tl.text, { key: "text", size: 12, color: "text-weak" }),
+          tl.canClaim
+            ? ui.button({
+              key: "travel-claim", text: "领取", variant: "neutral", size: "small", loading: claimingTravel,
+              disabled: claimingTravel, onPress: () => { void claimTravel() },
+            })
+            : null,
+          tl.canDepart
+            ? ui.button({
+              key: "travel-depart", text: "派出", variant: "neutral", size: "small", loading: departingTravel,
+              disabled: departingTravel, onPress: () => { void departTravel() },
+            })
+            : null,
+        ].filter(Boolean)))
+      }
+
       // Separators sit only *between* rows. No top/bottom rule, so the block
       // reads as a list rather than a half-closed table.
       out.push(detailRow("used", "已使用", `${H.fmtCredits(v.used)} 积分`, 12))
@@ -588,7 +639,6 @@ function registerDialog(ctx, deps) {
     title: "CodeBuddy 额度",
     size: "normal",
     onDismiss: () => {
-      selectedSite = null
       actionError = null
     },
     render: (viewObj) => {
@@ -614,7 +664,6 @@ function registerDialog(ctx, deps) {
     onOpen() {
       busy = false
       refreshSeq = 0
-      selectedSite = null
       actionError = null
       deps.repaint()
       void task.spawn(async () => { await refresh(site()) })

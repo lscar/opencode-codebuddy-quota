@@ -69,6 +69,54 @@ describe("loadConfig", () => {
     expect(loadConfig({ readFile: () => "{}" }).refresh_minutes).toBe(10)
   })
 
+  it("reads model_context_k and model_output_k as numbers", () => {
+    const c = loadConfig({
+      readFile: () => JSON.stringify({ model_context_k: 1000, model_output_k: 256 }),
+    })
+    expect(c.model_context_k).toBe(1000)
+    expect(c.model_output_k).toBe(256)
+  })
+
+  it("falls back to 500/64 for invalid limit values", () => {
+    for (const bad of [undefined, 0, -1, 1.5, "500", 20001, null]) {
+      const c = loadConfig({
+        readFile: () => JSON.stringify({ model_context_k: bad, model_output_k: bad }),
+      })
+      expect(c.model_context_k).toBe(500)
+      expect(c.model_output_k).toBe(64)
+    }
+    expect(loadConfig({ readFile: () => "{}" }).model_context_k).toBe(500)
+    expect(loadConfig({ readFile: () => "{}" }).model_output_k).toBe(64)
+  })
+
+  it("validates output against context, clamping the fallback to context when smaller", () => {
+    const outputTooBig = loadConfig({
+      readFile: () => JSON.stringify({ model_context_k: 1000, model_output_k: 2000 }),
+    })
+    expect(outputTooBig.model_context_k).toBe(1000)
+    expect(outputTooBig.model_output_k).toBe(64)
+
+    const badContext = loadConfig({
+      readFile: () => JSON.stringify({ model_context_k: 0, model_output_k: 900 }),
+    })
+    expect(badContext.model_context_k).toBe(500)
+    expect(badContext.model_output_k).toBe(64)
+
+    const smallContext = loadConfig({
+      readFile: () => JSON.stringify({ model_context_k: 10, model_output_k: 100 }),
+    })
+    expect(smallContext.model_context_k).toBe(10)
+    expect(smallContext.model_output_k).toBe(10)
+  })
+
+  it("accepts the boundary values 1 and 20000", () => {
+    const c = loadConfig({
+      readFile: () => JSON.stringify({ model_context_k: 20000, model_output_k: 1 }),
+    })
+    expect(c.model_context_k).toBe(20000)
+    expect(c.model_output_k).toBe(1)
+  })
+
   it("reads package_version, falling back to the shipped pin", () => {
     expect(loadConfig({ readFile: () => { throw new Error("ENOENT") } }).package_version).toBe(
       DEFAULT_CONFIG.package_version,
@@ -367,9 +415,6 @@ describe("ensureConfigFile", () => {
       ...Object.fromEntries(QUOTA_STATE_SECTIONS.map((s) => [s, expect.anything()])),
     })
     expect(written.overwrite_config).toBe(false)
-    expect(written.auth).toEqual({
-      accounts: { cn: [], intl: [] }, activeId: { cn: null, intl: null }, selected: "cn", aliases: {},
-    })
     expect(written.checkin).toEqual({})
     expect(written.travel).toEqual({})
     expect(written.ratelimit).toEqual({ entries: [] })
@@ -674,13 +719,14 @@ describe("setModelMapping", () => {
 describe("settings writes: excluded_models and overwrite_config", () => {
   const mk = (initial: string) => {
     let file = initial
+    const writes: string[] = []
     const deps = {
       configPath: "/cfg/codebuddy-quota.json",
       readFile: () => file,
-      writeFile: (_p: string, s: string) => { file = s },
+      writeFile: (_p: string, s: string) => { writes.push(s); file = s },
       mkdir: () => {},
     }
-    return { deps, read: () => file }
+    return { deps, writes, read: () => file }
   }
 
   it("setModelExcluded adds an id and dedupes repeats", () => {
@@ -730,6 +776,47 @@ describe("settings writes: excluded_models and overwrite_config", () => {
     expect(setSettings(deps, 10, false, false).ok).toBe(true)
     expect(JSON.parse(read()!).auto_activities).toBe(false)
     expect(loadConfig({ configPath: "x.json", readFile: read }).auto_activities).toBe(false)
+  })
+
+  it("setSettings persists model limits and loadConfig reads them back", () => {
+    const { deps, read } = mk(JSON.stringify(DEFAULT_CONFIG))
+    expect(setSettings(deps, 10, false, true, 300, 32).ok).toBe(true)
+    const parsed = JSON.parse(read()!)
+    expect(parsed.model_context_k).toBe(300)
+    expect(parsed.model_output_k).toBe(32)
+    const loaded = loadConfig({ configPath: "x.json", readFile: read })
+    expect(loaded.model_context_k).toBe(300)
+    expect(loaded.model_output_k).toBe(32)
+  })
+
+  it("setSettings with omitted limits preserves existing model limits on disk", () => {
+    const { deps, read } = mk(JSON.stringify({ ...DEFAULT_CONFIG, model_context_k: 800, model_output_k: 128 }))
+    expect(setSettings(deps, 15, false, false).ok).toBe(true)
+    const parsed = JSON.parse(read()!)
+    expect(parsed.model_context_k).toBe(800)
+    expect(parsed.model_output_k).toBe(128)
+    expect(parsed.refresh_minutes).toBe(15)
+  })
+
+  it("setSettings rejects invalid limits without writing", () => {
+    for (const [contextK, outputK] of [
+      [0, 64], [-1, 64], [1.5, 64], [20001, 64], [500, 0], [500, 20001], [100, 101], [NaN, 64],
+    ]) {
+      const { deps, writes, read } = mk(JSON.stringify(DEFAULT_CONFIG))
+      const r = setSettings(deps, 10, false, true, contextK, outputK)
+      expect(r.ok).toBe(false)
+      expect(writes.length).toBe(0)
+      expect(read()).toBe(JSON.stringify(DEFAULT_CONFIG))
+    }
+  })
+})
+
+describe("model limits defaults", () => {
+  it("ships 500/64 as k defaults in both the constant and config.default.json", () => {
+    expect(DEFAULT_CONFIG.model_context_k).toBe(500)
+    expect(DEFAULT_CONFIG.model_output_k).toBe(64)
+    const raw = readFileSync(join(import.meta.dir, "..", "..", "config.default.json"), "utf8")
+    expect(JSON.parse(raw)).toEqual(DEFAULT_CONFIG)
   })
 })
 

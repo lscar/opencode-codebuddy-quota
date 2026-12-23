@@ -1,24 +1,10 @@
 import type { Site } from "../shared"
 import type { TokenStore } from "./token-store"
-import { currentSite } from "./site-state"
 
-/**
- * Decide which site a `read` should use. An explicit requested site becomes the
- * persisted selection, so a tag switch survives restart. A failed persist must
- * not fail the read — the caller still gets numbers for the requested site.
- */
+/** Decide which site a `read` uses; an illegal or absent request defaults to cn. */
 export function resolveSite(
-  store: Pick<TokenStore, "all" | "select">,
+  _store: Pick<TokenStore, "all">,
   requested: Site | undefined,
-  onError?: (message: string) => void,
 ): Site {
-  if (requested === "cn" || requested === "intl") {
-    try {
-      store.select(requested)
-    } catch (error) {
-      onError?.(`could not persist selected site: ${String((error as Error)?.message ?? error)}`)
-    }
-    return requested
-  }
-  return currentSite(store.all())
+  return requested === "cn" || requested === "intl" ? requested : "cn"
 }

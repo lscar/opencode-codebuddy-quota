@@ -1,6 +1,6 @@
 import { describe, expect, it } from "bun:test"
 import type { CatalogModel } from "../../src/server/catalog"
-import { DEFAULT_CONFIG } from "../../src/server/config"
+import { DEFAULT_CONFIG, type QuotaConfig } from "../../src/server/config"
 import { buildModels, unmappedModels } from "../../src/server/model-info"
 import type { ModelsDevCatalog } from "../../src/server/pricing"
 
@@ -154,6 +154,47 @@ describe("buildModels", () => {
     // modelsDev is null here, so the server's levels stand.
     expect(m.efforts).toEqual(["high"])
     expect(m.defaultEffort).toBe("high")
+  })
+
+  it("derives every model's limit from the configured values in k", () => {
+    const config: QuotaConfig = { ...DEFAULT_CONFIG, model_context_k: 300, model_output_k: 32 }
+    const built = buildModels({ catalog, config, modelsDev: null, log: () => {} })
+    expect(built.length).toBeGreaterThan(0)
+    for (const m of built) expect(m.limit).toEqual({ context: 300_000, output: 32_000 })
+  })
+
+  it("keeps the default limits with DEFAULT_CONFIG", () => {
+    const built = run()
+    expect(built.length).toBeGreaterThan(0)
+    for (const m of built) expect(m.limit).toEqual({ context: 500_000, output: 64_000 })
+  })
+
+  it("falls back to the default limits when a hand-edited config object lacks the fields", () => {
+    const { model_context_k: _unusedContext, model_output_k: _unusedOutput, ...legacy } = DEFAULT_CONFIG
+    expect(_unusedContext).toBe(500)
+    expect(_unusedOutput).toBe(64)
+    const built = buildModels({
+      catalog,
+      config: legacy as QuotaConfig,
+      modelsDev: null,
+      log: () => {},
+    })
+    expect(built.length).toBeGreaterThan(0)
+    for (const m of built) expect(m.limit).toEqual({ context: 500_000, output: 64_000 })
+  })
+
+  it("falls back to the default limits when config fields are invalid", () => {
+    const invalid: QuotaConfig[] = [
+      { ...DEFAULT_CONFIG, model_context_k: 0, model_output_k: 64 },
+      { ...DEFAULT_CONFIG, model_context_k: 300.5, model_output_k: 32 },
+      { ...DEFAULT_CONFIG, model_context_k: 20_001, model_output_k: 64 },
+      { ...DEFAULT_CONFIG, model_context_k: 100, model_output_k: 200 },
+      { ...DEFAULT_CONFIG, model_context_k: Number.NaN, model_output_k: 64 },
+    ]
+    for (const config of invalid) {
+      const built = buildModels({ catalog, config, modelsDev: null, log: () => {} })
+      for (const m of built) expect(m.limit).toEqual({ context: 500_000, output: 64_000 })
+    }
   })
 
   it("prefers the vendor's reasoning levels over the gateway's", () => {

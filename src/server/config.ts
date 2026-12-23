@@ -48,6 +48,13 @@ export interface QuotaConfig {
    * client. `auto_checkin` in older config files is still read as a fallback.
    */
   auto_activities: boolean
+  /**
+   * Global model context/output limits in thousands of tokens (k). Stored in k so
+   * the settings page can show compact numbers; buildModels multiplies by 1000
+   * on import, so a change takes effect on the next startup / model import.
+   */
+  model_context_k: number
+  model_output_k: number
 }
 
 /**
@@ -113,6 +120,8 @@ export const DEFAULT_CONFIG: QuotaConfig = {
   overwrite_config: false,
   refresh_minutes: 10,
   auto_activities: true,
+  model_context_k: 500,
+  model_output_k: 64,
 }
 
 export const CONFIG_FILE_NAME = "codebuddy-quota.json"
@@ -126,7 +135,7 @@ export const QUOTA_STATE_SECTIONS = ["auth", "checkin", "travel", "ratelimit"] a
 export type QuotaStateSection = (typeof QUOTA_STATE_SECTIONS)[number]
 
 const emptyState = (): Record<QuotaStateSection, unknown> => ({
-  auth: { accounts: { cn: [], intl: [] }, activeId: { cn: null, intl: null }, selected: "cn", aliases: {} },
+  auth: { accounts: { cn: [], intl: [] }, activeId: { cn: null, intl: null }, aliases: {} },
   checkin: {},
   travel: {},
   ratelimit: { entries: [] },
@@ -341,6 +350,13 @@ function refreshMinutes(value: unknown): number | undefined {
     : undefined
 }
 
+/** Only an integer in 1..20000 (thousands of tokens) is accepted. */
+function limitK(value: unknown): number | undefined {
+  return typeof value === "number" && Number.isInteger(value) && value >= 1 && value <= 20000
+    ? value
+    : undefined
+}
+
 export interface LoadConfigDeps {
   configPath?: string
   readFile?: (path: string) => string
@@ -485,6 +501,15 @@ export function loadConfig(deps: LoadConfigDeps = {}): QuotaConfig {
     : typeof parsed.auto_checkin === "boolean" ? parsed.auto_checkin
     : DEFAULT_CONFIG.auto_activities
 
+  // Each limit falls back independently; output is then checked against the
+  // resolved context so a hand-edited pair can never import nonsensical limits.
+  const contextK = limitK(parsed.model_context_k) ?? DEFAULT_CONFIG.model_context_k
+  const parsedOutputK = limitK(parsed.model_output_k)
+  const outputK =
+    parsedOutputK !== undefined && parsedOutputK <= contextK
+      ? parsedOutputK
+      : Math.min(DEFAULT_CONFIG.model_output_k, contextK)
+
   return {
     models: models ? { ...DEFAULT_CONFIG.models, ...models } : DEFAULT_CONFIG.models,
     excluded_models: excluded ?? DEFAULT_CONFIG.excluded_models,
@@ -492,6 +517,8 @@ export function loadConfig(deps: LoadConfigDeps = {}): QuotaConfig {
     overwrite_config: overwrite ?? DEFAULT_CONFIG.overwrite_config,
     refresh_minutes: refreshMinutes(parsed.refresh_minutes) ?? DEFAULT_CONFIG.refresh_minutes,
     auto_activities: autoActivities,
+    model_context_k: contextK,
+    model_output_k: outputK,
   }
 }
 
@@ -642,24 +669,42 @@ export function setModelExcluded(
 }
 
 /**
- * Write refresh_minutes, overwrite_config and auto_activities in one pass. The
- * handler fills the untouched fields from the disk snapshot, so a single
- * read→mutate→write persists the caller's one change without disturbing the
- * others.
+ * Write refresh_minutes, overwrite_config, auto_activities and optionally the
+ * model limits in one pass. The handler fills the untouched fields from the
+ * disk snapshot, so a single read→mutate→write persists the caller's one change
+ * without disturbing the others.
  */
 export function setSettings(
   deps: WriteConfigDeps,
   minutes: number,
   overwriteConfig: boolean,
   autoActivities: boolean,
+  contextK?: number,
+  outputK?: number,
 ): WriteConfigResult {
   if (refreshMinutes(minutes) === undefined) {
     return { ok: false, error: "refresh_minutes must be an integer from 1 to 30" }
+  }
+  let limits: { model_context_k: number; model_output_k: number } | undefined
+  if (contextK !== undefined || outputK !== undefined) {
+    // Fill an omitted limit from disk so a partial update never resets the
+    // other one to the shipped default.
+    const disk = readQuotaFile(deps.configPath ?? configPath(), deps.readFile)
+    const nextContextK = limitK(contextK ?? disk?.model_context_k ?? DEFAULT_CONFIG.model_context_k)
+    const nextOutputK = limitK(outputK ?? disk?.model_output_k ?? DEFAULT_CONFIG.model_output_k)
+    if (nextContextK === undefined || nextOutputK === undefined || nextOutputK > nextContextK) {
+      return {
+        ok: false,
+        error: "model_context_k and model_output_k must be integers from 1 to 20000 with output <= context",
+      }
+    }
+    limits = { model_context_k: nextContextK, model_output_k: nextOutputK }
   }
   return writeConfigField(deps, (cfg) => ({
     ...cfg,
     refresh_minutes: minutes,
     overwrite_config: overwriteConfig,
     auto_activities: autoActivities,
+    ...limits,
   }))
 }

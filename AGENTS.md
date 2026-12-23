@@ -27,7 +27,8 @@ bun run check      # = bunx tsc --noEmit && bun test
 2. **版本号只走 `isVersion()`。** 进到 `package` 的值永远先校验；历史事故就是整个文件被当成
    版本号写进了 `package`。`packageSpec()` 对非法值抛错，不要绕过它。
 3. **价格和档位只来自 models.dev 原厂数据**，不做模糊匹配（catalog 里有一堆 `-free` 零价条目），
-   也不做汇率换算。`limit` 固定 `context 500000 / output 64000`。
+   也不做汇率换算。`limit` 来自 `model_context_k` / `model_output_k`（单位 k，默认 500 / 64，
+   `model-info.ts:limitFor` 里 ×1000），非法值回退到 `context 500000 / output 64000`。
 4. **`DEFAULT_CONFIG` 与 `config.default.json` 必须一致**，`config.test.ts` 会比对；
    改了一边就得改另一边。
 5. **`package_version` 与 `package.json` 的 `version` 不是一回事**：前者是要写进用户配置的

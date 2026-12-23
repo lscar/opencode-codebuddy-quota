@@ -1,6 +1,7 @@
 import { describe, expect, it } from "bun:test"
-import { toCheckinState, toWireReading } from "../../src/server/wire"
+import { toCheckinState, toTravelState, toWireReading } from "../../src/server/wire"
 import type { CheckinReading } from "../../src/server/checkin-source"
+import type { TravelReading } from "../../src/server/wire"
 
 describe("toWireReading", () => {
   const numbers = {
@@ -125,5 +126,108 @@ describe("toWireReading with check-in", () => {
       fetchedAt: "2026-12-07T00:00:00.000Z", stale: false, error: null,
     }, false)
     expect(toWireReading({ ...numbers }, info, [], checkin).checkin).toEqual(checkin)
+  })
+})
+
+describe("toTravelState", () => {
+  const reading = (over: Partial<TravelReading> = {}): TravelReading => ({
+    site: "cn", active: true, state: "idle", recordId: 0, rewardCredit: 0,
+    arriveAt: 0, serverNow: 1_800_000_000_000, durationHours: 4,
+    dailyLimitReached: false, fetchedAt: "2026-12-07T00:00:00.000Z",
+    stale: false, error: null, ...over,
+  })
+
+  it("returns done with no buttons when claimedToday overrides an arrived server state", () => {
+    const state = toTravelState(reading({ state: "arrived", recordId: 42, rewardCredit: 150 }), true)
+    expect(state.state).toBe("done")
+    expect(state.canDepart).toBe(false)
+    expect(state.canClaim).toBe(false)
+  })
+
+  it("returns arrived with a claim button when the server arrived with a recordId", () => {
+    const state = toTravelState(reading({ state: "arrived", recordId: 42, rewardCredit: 150 }), false)
+    expect(state.state).toBe("arrived")
+    expect(state.canClaim).toBe(true)
+    expect(state.canDepart).toBe(false)
+  })
+
+  it("returns traveling with no buttons", () => {
+    const state = toTravelState(reading({ state: "traveling", arriveAt: 1_800_000_100_000 }), false)
+    expect(state.state).toBe("traveling")
+    expect(state.canDepart).toBe(false)
+    expect(state.canClaim).toBe(false)
+  })
+
+  it("returns done with no buttons when idle hit the daily limit", () => {
+    const state = toTravelState(reading({ state: "idle", dailyLimitReached: true }), false)
+    expect(state.state).toBe("done")
+    expect(state.canDepart).toBe(false)
+    expect(state.canClaim).toBe(false)
+  })
+
+  it("returns idle with a depart button when idle below the daily limit", () => {
+    const state = toTravelState(reading({ state: "idle", dailyLimitReached: false }), false)
+    expect(state.state).toBe("idle")
+    expect(state.canDepart).toBe(true)
+    expect(state.canClaim).toBe(false)
+  })
+
+  it("returns an inactive projection with zeroed fields for active:false", () => {
+    const state = toTravelState(reading({
+      active: false, state: "arrived", recordId: 42, rewardCredit: 150,
+      arriveAt: 1_800_000_100_000, fetchedAt: "2026-12-07T00:00:00.000Z",
+      stale: true, error: "oops",
+    }), false)
+    expect(state.active).toBe(false)
+    expect(state.state).toBe("done")
+    expect(state.canDepart).toBe(false)
+    expect(state.canClaim).toBe(false)
+    expect(state.rewardCredit).toBe(0)
+    expect(state.arriveAt).toBeNull()
+    expect(state.fetchedAt).toBeNull()
+    expect(state.stale).toBe(false)
+    expect(state.error).toBeNull()
+  })
+
+  it("projects arriveAt as a finite positive number and passes other fields verbatim", () => {
+    const state = toTravelState(reading({
+      state: "arrived", recordId: 42, rewardCredit: 150,
+      arriveAt: 1_800_000_100_000, fetchedAt: "2026-12-07T00:00:00.000Z",
+      stale: true, error: "stale upstream",
+    }), false)
+    expect(state.arriveAt).toBe(1_800_000_100_000)
+    expect(state.rewardCredit).toBe(150)
+    expect(state.site).toBe("cn")
+    expect(state.fetchedAt).toBe("2026-12-07T00:00:00.000Z")
+    expect(state.stale).toBe(true)
+    expect(state.error).toBe("stale upstream")
+  })
+
+  it("nulls arriveAt when it is not a finite positive number", () => {
+    expect(toTravelState(reading({ state: "traveling", arriveAt: 0 }), false).arriveAt).toBeNull()
+    expect(toTravelState(reading({ state: "traveling", arriveAt: -5 }), false).arriveAt).toBeNull()
+    expect(toTravelState(reading({ state: "traveling", arriveAt: Number.NaN }), false).arriveAt).toBeNull()
+  })
+})
+
+describe("toWireReading with travel", () => {
+  const numbers = {
+    remaining: 6000, used: 1000, total: 7000,
+    cycleStart: null, cycleEnd: null, resetAt: null,
+    fetchedAt: "2026-12-07T00:00:00.000Z", stale: false, error: null, cached: false, ageSeconds: 0,
+  }
+  const info = { site: "cn" as const, sites: [] }
+
+  it("defaults travel to null", () => {
+    expect(toWireReading({ ...numbers }, info).travel).toBeNull()
+  })
+
+  it("passes a supplied travel through", () => {
+    const travel = {
+      site: "cn" as const, active: true, state: "idle" as const,
+      canDepart: true, canClaim: false, rewardCredit: 0, arriveAt: null,
+      fetchedAt: "2026-12-07T00:00:00.000Z", stale: false, error: null,
+    }
+    expect(toWireReading({ ...numbers }, info, [], null, travel).travel).toEqual(travel)
   })
 })

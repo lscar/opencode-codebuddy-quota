@@ -77,7 +77,7 @@ describe("getBuddyInfo", () => {
 })
 
 describe("getTravelStatus", () => {
-  it("maps state/record_id/daily_limit_reached/arrive_at/server_now", async () => {
+  it("maps state/record_id/daily_limit_reached/arrive_at/server_now and converts epoch seconds to ms", async () => {
     const { fetchImpl, seen } = capture({
       code: 0,
       data: {
@@ -87,7 +87,7 @@ describe("getTravelStatus", () => {
     })
     expect(await getTravelStatus({ auth: auth(), fetchImpl })).toEqual({
       state: "arrived", recordId: 7, dailyLimitReached: true, rewardCredit: 8,
-      departAt: 1000, arriveAt: 2000, serverNow: 1500, durationHours: 2,
+      departAt: 1_000_000, arriveAt: 2_000_000, serverNow: 1_500_000, durationHours: 2,
     })
     expect(seen[0].url).toBe("https://copilot.tencent.com/activity/growth/buddy/travel/status")
     expect(seen[0].method).toBe("GET")
@@ -118,7 +118,7 @@ describe("getTravelStatus", () => {
     const { fetchImpl } = capture({ code: 0, data: { state: "idle", record_id: "7", arrive_at: "2000" } })
     const r = await getTravelStatus({ auth: auth(), fetchImpl })
     expect(r.recordId).toBe(7)
-    expect(r.arriveAt).toBe(2000)
+    expect(r.arriveAt).toBe(2_000_000)
   })
 })
 

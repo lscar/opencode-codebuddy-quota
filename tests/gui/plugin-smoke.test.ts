@@ -36,7 +36,7 @@ function makeHost(rpcImpl: (method: string, input: AnyRecord) => Promise<AnyReco
   const view = {
     dark: true,
     reducedMotion: false,
-    Memo: (_key: string, _version: any, build: () => AnyRecord) => build(),
+    Memo: (_key: string, version: any, build: () => AnyRecord) => { memoVersions.push(version); return build() },
     Handler: (cb: AnyRecord) => cb,
   }
 
@@ -67,6 +67,10 @@ function makeHost(rpcImpl: (method: string, input: AnyRecord) => Promise<AnyReco
   }
 
   let signalVersion = 0
+  // Record editors in creation order so tests can address them the same way the
+  // host binds fields to the n-th editor created during setup.
+  const editors: AnyRecord[] = []
+  const memoVersions: any[] = []
   const ctx: AnyRecord = {
     id: "codebuddy-quota",
     contract: "1.21",
@@ -75,13 +79,22 @@ function makeHost(rpcImpl: (method: string, input: AnyRecord) => Promise<AnyReco
       Version: () => signalVersion,
       Connect: () => ({ Disconnect() {}, Connected: true }),
     }),
-    CreateEditor: () => {
-      let text = ""
-      return {
+    CreateEditor: (initial: string) => {
+      let text = typeof initial === "string" ? initial : ""
+      let version = 0
+      const listeners: Array<() => void> = []
+      const editor = {
         Text: () => text,
-        SetText: (v: string) => { text = v },
-        Changed: { Connect: () => ({ Disconnect() {} }) },
+        SetText: (v: string) => {
+          text = v
+          version += 1
+          for (const cb of listeners) cb()
+        },
+        Version: () => version,
+        Changed: { Connect: (cb: () => void) => { listeners.push(cb); return { Disconnect() {} } } },
       }
+      editors.push(editor)
+      return editor
     },
     GetService: (name: string) => ({ Server: server, Dialog: dialog, Store: storeService, Composer: composer } as AnyRecord)[name],
     services: { Server: server, Dialog: dialog, Store: storeService, Composer: composer },
@@ -90,7 +103,7 @@ function makeHost(rpcImpl: (method: string, input: AnyRecord) => Promise<AnyReco
     AddSettingsPage: (spec: AnyRecord) => { contributions.push({ kind: "settingsPage", spec }); return { Withdraw() {}, Refresh() {} } },
     AddSlot: (spec: AnyRecord) => { contributions.push({ kind: "slot", spec }); return { Withdraw() {}, Refresh() {} } },
   }
-  return { ctx, contributions, ui, view, dialog, task, isDialogOpen: () => dialog.opened }
+  return { ctx, contributions, ui, view, dialog, task, editors, memoVersions, isDialogOpen: () => dialog.opened }
 }
 
 function loadInit(host: AnyRecord) {
@@ -137,10 +150,13 @@ const quotaBody = {
 
 function defaultRpc(catalogOverride?: AnyRecord, modelsOverride?: AnyRecord[]) {
   const calls: string[] = []
+  // Let a test swap the `read` payload (e.g. to attach a `travel` state).
+  let readBody: AnyRecord = quotaBody
+  const setReadBody = (body: AnyRecord) => { readBody = body }
   const catalog = catalogOverride ?? {
     catalogStatus: "ok",
-    supportedCatalogVersion: "v9",
-    catalogVersion: "v9（2.6.6）",
+    supportedCatalogVersion: "v10",
+    catalogVersion: "v10（2.6.6）",
     providers: [
       { id: "deepseek", name: "DeepSeek", models: [{ id: "deepseek-chat", name: "Chat" }] },
       { id: "openai", name: "OpenAI", models: [{ id: "gpt-5.4", name: "GPT 5.4" }, { id: "gpt-6-sol", name: "GPT 6 Sol" }] },
@@ -149,25 +165,44 @@ function defaultRpc(catalogOverride?: AnyRecord, modelsOverride?: AnyRecord[]) {
   const rpcImpl = async (method: string, input: AnyRecord): Promise<AnyRecord> => {
     calls.push(`${method}:${JSON.stringify(input || {})}`)
     switch (method) {
-      case "read": return { ...quotaBody, site: input.site || "cn" }
-      case "config": return { refreshMinutes: 10, overwrite_config: false, auto_activities: true }
+      case "read": return { ...readBody, site: input.site || "cn" }
+      case "config": return { refreshMinutes: 10, overwrite_config: false, auto_activities: true, contextK: 500, outputK: 64 }
       case "listAccounts": return { sites: quotaBody.sites }
       case "listModels": return { models: modelsOverride ?? [
         { id: "gpt-5.4", name: "GPT", mapped: true, excluded: false, provider: "openai", providerName: "OpenAI" },
       ] }
       case "listModelsDev": return catalog
-      case "setConfig": return { ok: true, refreshMinutes: input.refreshMinutes ?? 10, overwrite_config: input.overwrite_config ?? false, auto_activities: input.auto_activities ?? true, error: null }
+      case "setConfig": return { ok: true, refreshMinutes: input.refreshMinutes ?? 10, overwrite_config: input.overwrite_config ?? false, auto_activities: input.auto_activities ?? true, contextK: input.contextK ?? 500, outputK: input.outputK ?? 64, error: null }
       case "setModelExcluded": return { ok: true, error: null }
       case "setModelMapping": return { ok: true, error: null }
       case "login": return { ok: true, error: null }
       case "checkinClaim": return { ok: true, alreadyCheckedIn: false, credit: 5, error: null }
+      case "travelClaim": return { ok: true, credit: 5, error: null }
+      case "travelDepart": return { ok: true, error: null }
       case "switchAccount": return { ok: true, error: null }
       case "removeAccount": return { ok: true, error: null }
       case "renameAccount": return { ok: true, label: input.label, error: null }
       default: throw new Error(`unexpected rpc ${method}`)
     }
   }
-  return { rpcImpl, calls }
+  return { rpcImpl, calls, setReadBody }
+}
+
+/** Build a valid wire `travel` object for the fake `read` payload. */
+function travelState(state: "idle" | "traveling" | "arrived" | "done", overrides: AnyRecord = {}): AnyRecord {
+  return {
+    site: "cn",
+    active: true,
+    state,
+    canDepart: state === "idle",
+    canClaim: state === "arrived",
+    rewardCredit: 5,
+    arriveAt: state === "traveling" ? Date.now() + 3_600_000 : null,
+    fetchedAt: null,
+    stale: false,
+    error: null,
+    ...overrides,
+  }
 }
 
 function findNodes(root: AnyRecord, pred: (n: AnyRecord) => boolean, out: AnyRecord[] = []): AnyRecord[] {
@@ -387,16 +422,50 @@ describe("gui plugin smoke (CommonJS init/dialog/settings)", () => {
     expect(selects).toHaveLength(2)
     expect(selects[0].title).toContain("国内站")
     expect(selects[0].options.map((o: AnyRecord) => o.value)).toEqual(["cn:u1", "cn:u2"])
-    expect(selects[1].options.map((o: AnyRecord) => o.value)).toEqual(["rename", "clear", "remove"])
+    expect(selects[1].options.map((o: AnyRecord) => o.value)).toEqual(["rename", "clear", "set-default", "remove"])
     expect(confirms).toHaveLength(1)
     expect(confirms[0].body).toContain("确定删除「bob」")
     expect(calls.some((c) => c.startsWith("removeAccount:") && c.includes('"cn:u2"'))).toBe(true)
   })
 
+  it("managing accounts can set a non-default account as the default via switchAccount", async () => {
+    const { rpcImpl, calls } = defaultRpc()
+    const host = makeHost(rpcImpl)
+    const selects: AnyRecord[] = []
+    host.dialog.SelectAsync = async (opts: AnyRecord) => {
+      selects.push(opts)
+      if (selects.length === 1) return "cn:u2"
+      return "set-default"
+    }
+    loadInit(host)
+    await wait()
+    const settings = host.contributions.find((c) => c.kind === "settingsPage")!.spec
+    const root = settings.render(host.view, {})
+    const manageBtn = findNodes(root, (n) => n.kind === "button" && n.props.text === "管理账号…")
+    const listAccountsBefore = calls.filter((c) => c.startsWith("listAccounts:")).length
+    const readsBefore = calls.filter((c) => c.startsWith("read:")).length
+    await manageBtn[0].props.onPress()
+    await wait()
+    expect(selects).toHaveLength(2)
+    expect(selects[1].options.some((o: AnyRecord) => o.value === "set-default")).toBe(true)
+    const call = calls.find((c) => c.startsWith("switchAccount:"))
+    expect(call).toBe('switchAccount:{"site":"cn","id":"cn:u2"}')
+    expect(calls.some((c) => c.startsWith("removeAccount:"))).toBe(false)
+    // The account list is reloaded after the default changes.
+    expect(calls.filter((c) => c.startsWith("listAccounts:")).length).toBeGreaterThan(listAccountsBefore)
+    // The shared store is re-read so the capsule reflects the new default.
+    const readsAfter = calls.filter((c) => c.startsWith("read:")).slice(readsBefore)
+    expect(readsAfter.length).toBeGreaterThan(0)
+    const switchIndex = calls.findIndex((c) => c.startsWith("switchAccount:"))
+    const firstReadAfter = calls.findIndex((c, i) => i > switchIndex && c.startsWith("read:"))
+    expect(firstReadAfter).toBeGreaterThan(switchIndex)
+    expect(JSON.parse(calls[firstReadAfter].slice("read:".length))).toEqual({ site: "cn" })
+  })
+
   it("warns when the loaded catalog version is unsupported", async () => {
     const { rpcImpl } = defaultRpc({
       catalogStatus: "version-mismatch",
-      supportedCatalogVersion: "v9",
+      supportedCatalogVersion: "v10",
       catalogVersion: "v4（2.6.6）",
       providers: [],
     })
@@ -406,7 +475,7 @@ describe("gui plugin smoke (CommonJS init/dialog/settings)", () => {
     const settings = host.contributions.find((c) => c.kind === "settingsPage")!.spec
     const root = settings.render(host.view, {})
     const texts = findNodes(root, (n) => n.kind === "text").map((n) => String(n.props.content ?? ""))
-    const warning = texts.find((t) => t.includes("插件不支持该版本") && t.includes("v9") && t.includes("v4（2.6.6）"))
+    const warning = texts.find((t) => t.includes("插件不支持该版本") && t.includes("v10") && t.includes("v4（2.6.6）"))
     expect(warning).toBeTruthy()
   })
 
@@ -565,5 +634,242 @@ describe("gui plugin smoke (CommonJS init/dialog/settings)", () => {
     await wait()
     const call = calls.find((c) => c.startsWith("setConfig:"))!
     expect(call).toBe('setConfig:{"refreshMinutes":20}')
+  })
+
+  it("renders the model limits section with two fields backed by setup-time editors", async () => {
+    const { rpcImpl } = defaultRpc()
+    const host = makeHost(rpcImpl)
+    loadInit(host)
+    // The host binds the n-th editor a setup creates; creating them lazily on
+    // first render would bind the wrong field.
+    expect(host.editors.length).toBe(3)
+    await wait()
+    const settings = host.contributions.find((c) => c.kind === "settingsPage")!.spec
+    const root = settings.render(host.view, {})
+    const texts = findNodes(root, (n) => n.kind === "text").map((n) => String(n.props.content))
+    expect(texts).toContain("模型限额（k）")
+    const fields = findNodes(root, (n) => n.kind === "field")
+    expect(fields.map((f) => f.props.key)).toEqual(["context-limit", "output-limit"])
+    expect(fields[0].props.editor).toBe(host.editors[1])
+    expect(fields[1].props.editor).toBe(host.editors[2])
+    expect(host.editors[1].Text()).toBe("500")
+    expect(host.editors[2].Text()).toBe("64")
+    const save = findNodes(root, (n) => n.kind === "button" && n.props.key === "save-limits")
+    expect(save).toHaveLength(1)
+    expect(save[0].props.text).toBe("保存")
+  })
+
+  it("saving valid model limits sends setConfig with contextK and outputK", async () => {
+    const { rpcImpl, calls } = defaultRpc()
+    const host = makeHost(rpcImpl)
+    loadInit(host)
+    await wait()
+    const settings = host.contributions.find((c) => c.kind === "settingsPage")!.spec
+    host.editors[1].SetText("300")
+    host.editors[2].SetText("32")
+    const root = settings.render(host.view, {})
+    const save = findNodes(root, (n) => n.kind === "button" && n.props.key === "save-limits")[0]
+    await save.props.onPress()
+    await wait()
+    expect(calls).toContain('setConfig:{"contextK":300,"outputK":32}')
+    const texts = findNodes(settings.render(host.view, {}), (n) => n.kind === "text").map((n) => String(n.props.content))
+    expect(texts).toContain("已保存，模型配置将在后台更新")
+    // The re-import now happens immediately; no restart copy may remain.
+    expect(texts.every((t) => !t.includes("重启 OpenCode"))).toBe(true)
+    // Changing the editor or limit state must change the Memo version.
+    const versions = new Set(host.memoVersions)
+    expect(versions.size).toBeGreaterThan(1)
+    expect([...versions].some((v) => typeof v === "string" && v.includes("300|32"))).toBe(true)
+  })
+
+  it("rejects invalid model limits with a Chinese error and no setConfig call", async () => {
+    const { rpcImpl, calls } = defaultRpc()
+    const host = makeHost(rpcImpl)
+    loadInit(host)
+    await wait()
+    const settings = host.contributions.find((c) => c.kind === "settingsPage")!.spec
+    const save = findNodes(settings.render(host.view, {}), (n) => n.kind === "button" && n.props.key === "save-limits")[0]
+    // Static section titles also contain "限额", so only the dedicated error
+    // node proves the Chinese validation message was actually rendered.
+    for (const [contextText, outputText] of [["", "32"], ["0", "32"], ["abc", "32"], ["300", "500"], ["20001", "32"]]) {
+      host.editors[1].SetText(contextText)
+      host.editors[2].SetText(outputText)
+      await save.props.onPress()
+      await wait()
+      const err = findNodes(settings.render(host.view, {}), (n) => n.kind === "text" && n.props.key === "error")
+      expect(err).toHaveLength(1)
+      expect(err[0].props.content).toBe("模型限额须为 1 到 20000 的正整数（k），且输出限额不超过上下文限额")
+      expect(calls.some((c) => c.startsWith("setConfig:"))).toBe(false)
+    }
+  })
+
+  it("clears the success notice when a later settings write shows an error", async () => {
+    const base = defaultRpc()
+    const rpcImpl = async (method: string, input: AnyRecord): Promise<AnyRecord> => {
+      if (method === "setConfig" && input.refreshMinutes !== undefined) {
+        return { ok: false, refreshMinutes: 10, overwrite_config: false, auto_activities: true, contextK: 500, outputK: 64, error: "could not write the config" }
+      }
+      return base.rpcImpl(method, input)
+    }
+    const host = makeHost(rpcImpl)
+    loadInit(host)
+    await wait()
+    const settings = host.contributions.find((c) => c.kind === "settingsPage")!.spec
+    host.editors[1].SetText("300")
+    host.editors[2].SetText("32")
+    const save = findNodes(settings.render(host.view, {}), (n) => n.kind === "button" && n.props.key === "save-limits")[0]
+    await save.props.onPress()
+    await wait()
+    const okNodes = findNodes(settings.render(host.view, {}), (n) => n.kind === "text" && n.props.key === "notice")
+    expect(okNodes.map((n) => n.props.content)).toEqual(["已保存，模型配置将在后台更新"])
+
+    const sel = findNodes(settings.render(host.view, {}), (n) => n.kind === "select")[0]
+    await sel.props.onChange({ value: "20" })
+    await wait()
+    const root = settings.render(host.view, {})
+    expect(findNodes(root, (n) => n.kind === "text" && n.props.key === "notice")).toHaveLength(0)
+    const err = findNodes(root, (n) => n.kind === "text" && n.props.key === "error")
+    expect(err.map((n) => n.props.content)).toEqual(["写入配置失败"])
+  })
+
+  it("disables the save-limits button while a setConfig is pending and coalesces repeated presses", async () => {
+    const base = defaultRpc()
+    let resolveConfig!: (value: AnyRecord) => void
+    const setConfigCalls: AnyRecord[] = []
+    const rpcImpl = async (method: string, input: AnyRecord): Promise<AnyRecord> => {
+      if (method === "setConfig") {
+        setConfigCalls.push(input)
+        return new Promise<AnyRecord>((resolve) => { resolveConfig = resolve })
+      }
+      return base.rpcImpl(method, input)
+    }
+    const host = makeHost(rpcImpl)
+    loadInit(host)
+    await wait()
+    const settings = host.contributions.find((c) => c.kind === "settingsPage")!.spec
+    host.editors[1].SetText("300")
+    host.editors[2].SetText("32")
+    const save = findNodes(settings.render(host.view, {}), (n) => n.kind === "button" && n.props.key === "save-limits")[0]
+    expect(save.props.disabled).toBeFalsy()
+    const press = save.props.onPress()
+    await wait()
+    const pendingSave = findNodes(settings.render(host.view, {}), (n) => n.kind === "button" && n.props.key === "save-limits")[0]
+    expect(pendingSave.props.disabled).toBe(true)
+    await Promise.all([press, pendingSave.props.onPress(), pendingSave.props.onPress()])
+    expect(setConfigCalls).toEqual([{ contextK: 300, outputK: 32 }])
+    resolveConfig({ ok: true, refreshMinutes: 10, overwrite_config: false, auto_activities: true, contextK: 300, outputK: 32, error: null })
+    await wait()
+    const doneSave = findNodes(settings.render(host.view, {}), (n) => n.kind === "button" && n.props.key === "save-limits")[0]
+    expect(doneSave.props.disabled).toBeFalsy()
+    expect(doneSave.props.text).toBe("保存")
+    expect(setConfigCalls).toEqual([{ contextK: 300, outputK: 32 }])
+  })
+})
+
+describe("gui dialog travel row and view-account click", () => {
+  const quotaDialog = (host: AnyRecord) =>
+    host.contributions.find((c) => c.kind === "dialog" && c.spec.id === "quota")!.spec
+
+  const travelRow = (root: AnyRecord) =>
+    findNodes(root, (n) => n.props && n.props.key === "travel" && n.kind === "row")[0]
+
+  it("renders the travel row with a 领取 button when arrived", async () => {
+    const { rpcImpl, calls, setReadBody } = defaultRpc()
+    setReadBody({ ...quotaBody, travel: travelState("arrived") })
+    const host = makeHost(rpcImpl)
+    loadInit(host)
+    await wait()
+    const root = quotaDialog(host).render(host.view, {})
+    const row = travelRow(root)
+    expect(row).toBeTruthy()
+    const texts = findNodes(row, (n) => n.kind === "text").map((n) => String(n.props.content))
+    expect(texts).toContain("今日猫猫旅行 · 已到达，待领取 +5 积分")
+    const claimBtn = findNodes(row, (n) => n.kind === "button" && n.props.key === "travel-claim")[0]
+    expect(claimBtn).toBeTruthy()
+    expect(claimBtn.props.text).toBe("领取")
+    expect(findNodes(row, (n) => n.kind === "button" && n.props.key === "travel-depart")).toHaveLength(0)
+    // Clicking claims via the account-scoped travel RPC and does not touch check-in.
+    await claimBtn.props.onPress()
+    await wait(40)
+    expect(calls.some((c) => c.startsWith("travelClaim:"))).toBe(true)
+    expect(calls.some((c) => c.startsWith("checkinClaim:"))).toBe(false)
+    expect(calls.some((c) => c.startsWith("travelDepart:"))).toBe(false)
+  })
+
+  it("renders the travel row with a 派出 button when idle", async () => {
+    const { rpcImpl, calls, setReadBody } = defaultRpc()
+    setReadBody({ ...quotaBody, travel: travelState("idle") })
+    const host = makeHost(rpcImpl)
+    loadInit(host)
+    await wait()
+    const row = travelRow(quotaDialog(host).render(host.view, {}))
+    expect(row).toBeTruthy()
+    const texts = findNodes(row, (n) => n.kind === "text").map((n) => String(n.props.content))
+    expect(texts).toContain("今日猫猫旅行 · 未派出")
+    const departBtn = findNodes(row, (n) => n.kind === "button" && n.props.key === "travel-depart")[0]
+    expect(departBtn).toBeTruthy()
+    expect(departBtn.props.text).toBe("派出")
+    expect(findNodes(row, (n) => n.kind === "button" && n.props.key === "travel-claim")).toHaveLength(0)
+    await departBtn.props.onPress()
+    await wait(40)
+    expect(calls.some((c) => c.startsWith("travelDepart:"))).toBe(true)
+    expect(calls.some((c) => c.startsWith("travelClaim:"))).toBe(false)
+  })
+
+  it("renders the travel row without any button when done", async () => {
+    const { rpcImpl, setReadBody } = defaultRpc()
+    setReadBody({ ...quotaBody, travel: travelState("done") })
+    const host = makeHost(rpcImpl)
+    loadInit(host)
+    await wait()
+    const row = travelRow(quotaDialog(host).render(host.view, {}))
+    expect(row).toBeTruthy()
+    const texts = findNodes(row, (n) => n.kind === "text").map((n) => String(n.props.content))
+    expect(texts).toContain("今日猫猫旅行 · 已领取")
+    expect(findNodes(row, (n) => n.kind === "button")).toHaveLength(0)
+  })
+
+  it("clicking an account pill sets the viewed account and re-reads it, never switching the credential account", async () => {
+    const { rpcImpl, calls } = defaultRpc()
+    const host = makeHost(rpcImpl)
+    loadInit(host)
+    await wait()
+    const root = quotaDialog(host).render(host.view, {})
+    const bob = findNodes(root, (n) => n.props && n.props.key === "acct:cn:u2")[0]
+    expect(bob).toBeTruthy()
+    // The account pill is the labelled row child inside the acct-slot box.
+    const pill = findNodes(bob, (n) => n.kind === "row" && n.props.onPress)[0]
+    await pill.props.onPress()
+    await wait(40)
+    expect(calls.some((c) => c.startsWith("switchAccount:"))).toBe(false)
+    const reads = calls.filter((c) => c.startsWith("read:"))
+    const lastRead = JSON.parse(reads[reads.length - 1].slice("read:".length))
+    expect(lastRead).toEqual({ site: "cn", accountId: "cn:u2" })
+    // The highlight and help copy follow the displayed account, not the default one.
+    const after = quotaDialog(host).render(host.view, {})
+    const bobPill = findNodes(findNodes(after, (n) => n.props && n.props.key === "acct:cn:u2")[0], (n) => n.kind === "row" && n.props.onPress)[0]
+    const alicePill = findNodes(findNodes(after, (n) => n.props && n.props.key === "acct:cn:u1")[0], (n) => n.kind === "row" && n.props.onPress)[0]
+    expect(bobPill.props.help).toBe("bob（当前查看）")
+    expect(alicePill.props.help).toBe("查看该账号 alice")
+    // A successful view change must not surface a JS TypeError as an action error.
+    const errs = findNodes(quotaDialog(host).render(host.view, {}), (n) => n.kind === "text" && n.props.key === "action-error")
+    expect(errs).toHaveLength(0)
+  })
+
+  it("switching the site tag changes the viewed site without any persistence RPC", async () => {
+    const { rpcImpl, calls } = defaultRpc()
+    const host = makeHost(rpcImpl)
+    loadInit(host)
+    await wait()
+    const root = quotaDialog(host).render(host.view, {})
+    const intlTag = findNodes(root, (n) => n.kind === "row" && n.props.key === "tag:intl")[0]
+    await intlTag.props.onPress()
+    await wait(40)
+    const reads = calls.filter((c) => c.startsWith("read:"))
+    const lastRead = JSON.parse(reads[reads.length - 1].slice("read:".length))
+    expect(lastRead).toEqual({ site: "intl" })
+    expect(calls.some((c) => c.startsWith("switchAccount:"))).toBe(false)
+    const header = findNodes(quotaDialog(host).render(host.view, {}), (n) => n.kind === "dialogHeader")[0]
+    expect(header.props.title).toContain("国际站")
   })
 })

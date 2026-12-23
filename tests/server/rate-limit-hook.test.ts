@@ -23,7 +23,6 @@ const storeWith = () => {
     load: () => ({
       accounts: { cn: [], intl: [a] },
       activeId: { cn: null, intl: a.id },
-      selected: "intl",
     }),
     persist: () => {},
   })

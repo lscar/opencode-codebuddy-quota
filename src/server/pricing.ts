@@ -37,7 +37,7 @@ export interface ModelsDevEntry {
 
 /**
  * `{ [providerID]: { name?, models: { [modelID]: entry } } }`, adapted from the
- * `models-dev:v9:catalog` array by models-dev.ts. `name` is the vendor's display
+ * `models-dev:v10:catalog` array by models-dev.ts. `name` is the vendor's display
  * name; pricing lookups key off the provider id only.
  */
 export type ModelsDevCatalog = Record<string, { name?: string; models?: Record<string, ModelsDevEntry> }>

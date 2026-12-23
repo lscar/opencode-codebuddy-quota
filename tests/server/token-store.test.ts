@@ -33,7 +33,6 @@ const auth = (over: Partial<SiteAuth> = {}): SiteAuth => ({
 const emptyCache = (): TokenCache => ({
   accounts: { cn: [], intl: [] },
   activeId: { cn: null, intl: null },
-  selected: "cn",
 })
 
 describe("needsRefresh", () => {
@@ -96,7 +95,6 @@ describe("readCache / writeCache / cachePath", () => {
         intl: [{ id: "intl:bad", endpoint: "x" }],
       },
       activeId: { cn: "cn:u1", intl: "intl:bad" },
-      selected: "cn",
     })
     const read = readCache(() => raw)
     expect(read.accounts.cn.length).toBe(1)
@@ -143,7 +141,6 @@ describe("readCache / writeCache / cachePath", () => {
       writeFileSync(legacy, JSON.stringify({
         accounts: { cn: [auth()], intl: [] },
         activeId: { cn: "cn:u1", intl: null },
-        selected: "cn",
       }))
       const read = readCache(undefined, combined)
       expect(read.accounts.cn.length).toBe(1)
@@ -159,7 +156,6 @@ describe("readCache / writeCache / cachePath", () => {
       auth: {
         accounts: { cn: [auth()], intl: [] },
         activeId: { cn: "cn:u1", intl: null },
-        selected: "cn",
       },
     })
     const read = readCache(() => raw)
@@ -175,12 +171,11 @@ describe("readCache / writeCache / cachePath", () => {
       // ensureConfigFile's fresh combined file has a default empty auth section.
       writeFileSync(combined, JSON.stringify({
         refresh_minutes: 10,
-        auth: { accounts: { cn: [], intl: [] }, activeId: { cn: null, intl: null }, selected: "cn" },
+        auth: { accounts: { cn: [], intl: [] }, activeId: { cn: null, intl: null } },
       }))
       writeFileSync(legacy, JSON.stringify({
         accounts: { cn: [auth()], intl: [] },
         activeId: { cn: "cn:u1", intl: null },
-        selected: "cn",
       }))
       const read = readCache(undefined, combined)
       expect(read.accounts.cn.length).toBe(1)
@@ -199,7 +194,6 @@ describe("readCache / writeCache / cachePath", () => {
       writeFileSync(legacy, JSON.stringify({
         accounts: { cn: [auth()], intl: [] },
         activeId: { cn: "cn:u1", intl: null },
-        selected: "cn",
       }))
       // Production `readCache()` falls back to the legacy file when the combined
       // file has no auth section; the injected-reader path verifies the same data
@@ -229,12 +223,10 @@ describe("readCache / writeCache / cachePath", () => {
     const old = JSON.stringify({
       cn: auth(),
       intl: null,
-      selected: "cn",
     })
     const read = readCache(() => old)
     expect(read.accounts.cn.length).toBe(1)
     expect(read.activeId.cn).toBe("cn:u1")
-    expect(read.selected).toBe("cn")
   })
 })
 
@@ -401,7 +393,6 @@ describe("multi-account", () => {
       intl: [auth({ id: "intl:u3", uid: "u3" })],
     },
     activeId: { cn: "cn:u1", intl: "intl:u3" },
-    selected: "cn",
   })
 
   const store = (initial: TokenCache = two()) => {
@@ -481,7 +472,6 @@ describe("multi-account", () => {
     let current: TokenCache = {
       accounts: { cn: [expiredA, freshB], intl: [] },
       activeId: { cn: "cn:a", intl: null },
-      selected: "cn",
     }
     const fetchImpl = (async (_u: string | URL | Request) => {
       expect(_u).toBeDefined()
@@ -529,7 +519,6 @@ describe("multi-account", () => {
     let current: TokenCache = {
       accounts: { cn: [{ ...expiredA, refreshToken: "r-a" }, { ...expiredB, refreshToken: "r-b" }], intl: [] },
       activeId: { cn: "cn:a", intl: null },
-      selected: "cn",
     }
     const store = createTokenStore({
       fetchImpl, now: () => 0,
@@ -563,7 +552,6 @@ describe("multi-account", () => {
     let current: TokenCache = {
       accounts: { cn: [expiredA, freshB], intl: [] },
       activeId: { cn: "cn:a", intl: null },
-      selected: "cn",
     }
     const store = createTokenStore({
       fetchImpl, now: () => 0, load: () => current, readLatest: () => current,
@@ -574,7 +562,6 @@ describe("multi-account", () => {
     current = {
       accounts: { cn: [freshB], intl: [] },
       activeId: { cn: "cn:b", intl: null },
-      selected: "cn",
     }
     release()
     await pending
@@ -589,7 +576,6 @@ describe("multi-account", () => {
       const two = (active: string): TokenCache => ({
         accounts: { cn: [auth({ id: "cn:u1", uid: "u1" }), auth({ id: "cn:u2", uid: "u2" })], intl: [] },
         activeId: { cn: active, intl: null },
-        selected: "cn",
         aliases: {},
       })
       writeFileSync(file, JSON.stringify({ refresh_minutes: 15, auth: two("cn:u1") }))
@@ -616,7 +602,6 @@ describe("multi-account", () => {
       const one = (over: Partial<SiteAuth> = {}): TokenCache => ({
         accounts: { cn: [auth({ id: "cn:u1", uid: "u1", expiresAt: 100, ...over })], intl: [] },
         activeId: { cn: "cn:u1", intl: null },
-        selected: "cn",
         aliases: {},
       })
       writeFileSync(file, JSON.stringify({ auth: one() }))
@@ -645,7 +630,6 @@ describe("multi-account", () => {
       const one = (over: Partial<SiteAuth> = {}): TokenCache => ({
         accounts: { cn: [auth({ id: "cn:u1", uid: "u1", expiresAt: 500, refreshToken: "r0", ...over })], intl: [] },
         activeId: { cn: "cn:u1", intl: null },
-        selected: "cn",
         aliases: {},
       })
       writeFileSync(file, JSON.stringify({ auth: one() }))

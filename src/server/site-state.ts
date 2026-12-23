@@ -26,23 +26,13 @@ export function availableSites(
   return sites.filter((s) => siteAvailable(cache, s, refreshFailed))
 }
 
-export function currentSite(
-  cache: TokenCache,
-  refreshFailed?: (site: Site) => boolean,
-): Site {
-  const available = availableSites(cache, refreshFailed)
-  if (available.includes(cache.selected)) return cache.selected
-  if (available.length === 1) return available[0]
-  return cache.selected
-}
-
 /** SiteInfo for the GUI: availability + account briefs (never tokens). */
 /** `aliasOf` resolves a display name per account; absent means use the uid. */
 export function siteInfo(
   cache: TokenCache,
   refreshFailed?: (site: Site) => boolean,
   aliasOf?: (site: Site, id: string) => string | null,
-): { sites: SiteInfo[]; selected: Site } {
+): { sites: SiteInfo[] } {
   const sites: SiteInfo[] = (["cn", "intl"] as Site[]).map((site) => {
     const account = activeAccount(cache, site)
     const accounts: AccountBrief[] = cache.accounts[site].map((a) => ({
@@ -56,5 +46,5 @@ export function siteInfo(
       activeId: account?.id ?? null,
     }
   })
-  return { sites, selected: currentSite(cache, refreshFailed) }
+  return { sites }
 }

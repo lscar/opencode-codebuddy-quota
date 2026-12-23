@@ -28,6 +28,7 @@ function idleQuota(site, error) {
     error: error || null,
     rateLimits: [],
     checkin: null,
+    travel: null,
   }
 }
 
@@ -95,6 +96,30 @@ function readCheckin(value) {
   }
 }
 
+function readTravel(value) {
+  if (!value || typeof value !== "object") return null
+  if (value.site !== "cn" && value.site !== "intl") return null
+  if (typeof value.active !== "boolean" || typeof value.stale !== "boolean") return null
+  if (value.state !== "idle" && value.state !== "traveling" && value.state !== "arrived" && value.state !== "done") return null
+  if (typeof value.canDepart !== "boolean" || typeof value.canClaim !== "boolean") return null
+  if (typeof value.rewardCredit !== "number" || !Number.isFinite(value.rewardCredit)) return null
+  if (value.arriveAt !== null && (typeof value.arriveAt !== "number" || !Number.isFinite(value.arriveAt))) return null
+  if (value.fetchedAt !== null && typeof value.fetchedAt !== "string") return null
+  if (value.error !== null && typeof value.error !== "string") return null
+  return {
+    site: value.site,
+    active: value.active,
+    state: value.state,
+    canDepart: value.canDepart,
+    canClaim: value.canClaim,
+    rewardCredit: value.rewardCredit,
+    arriveAt: value.arriveAt,
+    fetchedAt: value.fetchedAt,
+    stale: value.stale,
+    error: value.error,
+  }
+}
+
 function timeProgress(startMs, endMs, atMs) {
   if (startMs === null || endMs === null || atMs === null) return null
   if (endMs <= startMs) return null
@@ -111,12 +136,12 @@ function normalizeQuota(payload, ctx) {
   const c = ctx || {}
   const now = typeof c.now === "number" ? c.now : Date.now()
   const fallback = c.fallback || null
-  const unusable = (error, keepFallback, rateLimits, checkin, site) => {
+  const unusable = (error, keepFallback, rateLimits, checkin, site, travel) => {
     if (keepFallback && fallback && fallback.remaining !== null && (!site || fallback.site === site)) {
-      return { ...fallback, status: "stale", error, rateLimits, checkin }
+      return { ...fallback, status: "stale", error, rateLimits, checkin, travel }
     }
     const empty = idleQuota(site || "cn", error)
-    return { ...empty, status: "error", rateLimits, checkin }
+    return { ...empty, status: "error", rateLimits, checkin, travel }
   }
   if (typeof payload !== "object" || payload === null) {
     return unusable(
@@ -125,20 +150,22 @@ function normalizeQuota(payload, ctx) {
       [],
       null,
       null,
+      null,
     )
   }
   const data = payload
   const rateLimits = readRateLimits(data.rateLimits)
   const checkin = readCheckin(data.checkin)
+  const travel = readTravel(data.travel)
   const error = typeof data.error === "string" ? data.error : null
   const site = data.site === "intl" ? "intl" : "cn"
-  if (data.ok !== true) return unusable(error || "quota service reported no reading", true, rateLimits, checkin, site)
+  if (data.ok !== true) return unusable(error || "quota service reported no reading", true, rateLimits, checkin, site, travel)
 
   const total = num(data.total)
   const used = num(data.used)
   const remaining = num(data.remaining)
   if (total === null || total <= 0 || used === null || remaining === null) {
-    return unusable(error || "payload is missing a usable total/used/remaining", true, rateLimits, checkin, site)
+    return unusable(error || "payload is missing a usable total/used/remaining", true, rateLimits, checkin, site, travel)
   }
 
   const cycleStart = typeof data.cycleStart === "string" ? data.cycleStart : null
@@ -174,6 +201,7 @@ function normalizeQuota(payload, ctx) {
     error,
     rateLimits,
     checkin,
+    travel,
   }
 }
 
@@ -290,6 +318,27 @@ function checkinLabel(c) {
   return { text: "今日签到 · 未领取", canClaim: true }
 }
 
+/** Epoch ms -> UTC+8 "HH:MM", independent of the host process timezone. */
+function arrivalHHMM(arriveAt) {
+  if (typeof arriveAt !== "number" || !Number.isFinite(arriveAt)) return "--"
+  const d = new Date(arriveAt + 8 * 60 * 60 * 1000)
+  return `${String(d.getUTCHours()).padStart(2, "0")}:${String(d.getUTCMinutes()).padStart(2, "0")}`
+}
+
+/** One-line cat-travel status; null when the row should stay hidden. */
+function travelLabel(t) {
+  // travel is undefined until the site read is ready; never throw on that.
+  if (!t || !t.active || t.error !== null) return null
+  if (t.state === "idle") return { text: "今日猫猫旅行 · 未派出", canDepart: true, canClaim: false }
+  if (t.state === "traveling") {
+    return { text: `今日猫猫旅行 · 旅行中，约 ${arrivalHHMM(t.arriveAt)} 到达`, canDepart: false, canClaim: false }
+  }
+  if (t.state === "arrived") {
+    return { text: `今日猫猫旅行 · 已到达，待领取 +${t.rewardCredit} 积分`, canDepart: false, canClaim: true }
+  }
+  return { text: "今日猫猫旅行 · 已领取", canDepart: false, canClaim: false }
+}
+
 const SITE_LABEL = { cn: "国内站", intl: "国际站" }
 const siteLabel = (site) => SITE_LABEL[site] || "国内站"
 
@@ -340,6 +389,7 @@ function viewForSite(q, snapshots, site) {
     error: null,
     rateLimits: [],
     checkin: null,
+    travel: null,
   }
 }
 
@@ -360,6 +410,23 @@ function isLoading(view, opts) {
 function checkinKey(c) {
   if (!c) return ""
   return [c.site, c.active ? 1 : 0, c.checkedInToday ? 1 : 0, c.pending ? 1 : 0, c.credit, c.stale ? 1 : 0, c.error || ""].join(":")
+}
+
+/** A short signature of the travel state, for memo versions. */
+function travelKey(t) {
+  if (!t) return ""
+  return [
+    t.site,
+    t.active ? 1 : 0,
+    t.state,
+    t.canDepart ? 1 : 0,
+    t.canClaim ? 1 : 0,
+    t.rewardCredit,
+    t.arriveAt === null || t.arriveAt === undefined ? "" : t.arriveAt,
+    t.fetchedAt || "",
+    t.stale ? 1 : 0,
+    t.error || "",
+  ].join(":")
 }
 
 function accountRow(info) {
@@ -403,5 +470,9 @@ module.exports = {
   isLoading,
   accountRow,
   checkinKey,
+  readTravel,
+  travelLabel,
+  travelKey,
+  arrivalHHMM,
   limitTitle,
 }

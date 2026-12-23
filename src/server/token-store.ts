@@ -13,7 +13,6 @@ import type { SiteAuth } from "./login"
 export interface TokenCache {
   accounts: Record<Site, SiteAuth[]>
   activeId: Record<Site, string | null>
-  selected: Site
   aliases?: Record<string, string>
 }
 
@@ -52,7 +51,6 @@ function legacyCachePath(dirOrFile?: string): string {
 const emptyCache = (): TokenCache => ({
   accounts: { cn: [], intl: [] },
   activeId: { cn: null, intl: null },
-  selected: "cn",
   aliases: {},
 })
 
@@ -69,7 +67,6 @@ const readAliases = (value: unknown): Record<string, string> => {
 type ReadFile = () => string
 type WriteFile = (path: string, data: string) => void
 
-const isSite = (v: unknown): v is Site => v === "cn" || v === "intl"
 const isRecordValue = (v: unknown): v is Record<string, unknown> =>
   typeof v === "object" && v !== null && !Array.isArray(v)
 
@@ -94,13 +91,12 @@ const filterAuths = (v: unknown): SiteAuth[] =>
 
 /** Parse the `auth` section (or an old standalone cache document). */
 function parseCache(parsed: Record<string, unknown>): TokenCache {
-  // New format: { accounts, activeId, selected }
+  // New format: { accounts, activeId }; old `auth.selected` keys are ignored.
   if (parsed.accounts && typeof parsed.accounts === "object") {
     const accounts = parsed.accounts as Record<string, unknown>
     const active = (parsed.activeId ?? {}) as Record<string, unknown>
     const cn = filterAuths(accounts.cn)
     const intl = filterAuths(accounts.intl)
-    const selectSite = isSite(parsed.selected) ? parsed.selected : "cn"
     const pick = (listed: unknown, accounts: SiteAuth[]): string | null => {
       const id = typeof listed === "string" ? listed : (accounts[0]?.id ?? null)
       return id && accounts.some((a) => a.id === id) ? id : (accounts[0]?.id ?? null)
@@ -108,12 +104,11 @@ function parseCache(parsed: Record<string, unknown>): TokenCache {
     return {
       accounts: { cn, intl },
       activeId: { cn: pick(active.cn, cn), intl: pick(active.intl, intl) },
-      selected: selectSite,
       aliases: readAliases(parsed.aliases),
     }
   }
 
-  // Old format: { cn: SiteAuth|null, intl: SiteAuth|null, selected }
+  // Old format: { cn: SiteAuth|null, intl: SiteAuth|null }
   const cn = isSiteAuth(parsed.cn) ? parsed.cn : null
   const intl = isSiteAuth(parsed.intl) ? parsed.intl : null
   const accounts: Record<Site, SiteAuth[]> = {
@@ -123,7 +118,6 @@ function parseCache(parsed: Record<string, unknown>): TokenCache {
   return {
     accounts,
     activeId: { cn: cn?.id ?? null, intl: intl?.id ?? null },
-    selected: isSite(parsed.selected) ? parsed.selected : "cn",
     aliases: readAliases(parsed.aliases),
   }
 }
@@ -235,7 +229,7 @@ function migrateLegacy(legacy: TokenCache, prev: TokenCache, mine: TokenCache): 
  * - token fields are copied only when `mine` differs from `prev` for that
  *   account — a late refresh cannot resurrect an old token over a newer
  *   rotation, and a rotation already done by another writer is never undone;
- * - aliases/selected follow the same "changed here" rule.
+ * - aliases follow the same "changed here" rule.
  */
 function applyCacheDiff(base: TokenCache, prev: TokenCache, mine: TokenCache): TokenCache {
   const mergeSite = (site: Site): SiteAuth[] => {
@@ -293,7 +287,6 @@ function applyCacheDiff(base: TokenCache, prev: TokenCache, mine: TokenCache): T
   return {
     accounts: { cn: mergeSite("cn"), intl: mergeSite("intl") },
     activeId,
-    selected: prev.selected !== mine.selected ? mine.selected : base.selected,
     aliases,
   }
 }
@@ -382,7 +375,6 @@ export interface TokenStore {
   activeAccount(site: Site): SiteAuth | null
   ensureFresh(site: Site, accountId?: string): Promise<SiteAuth>
   archive(auth: SiteAuth): void
-  select(site: Site): void
   /** Switch the active account inside one site. False when id is unknown or from another site. */
   selectAccount(site: Site, id: string): boolean
   /** Set or clear (empty string) an account's display alias. */
@@ -477,12 +469,6 @@ export function createTokenStore(deps: StoreDeps = {}): TokenStore {
       refreshErrors[`${site}:${auth.id}`] = false
       delete lastRefreshAt[`${site}:${auth.id}`]
       save()
-    },
-    select: (site) => {
-      if (cache.selected !== site) {
-        cache = { ...cache, selected: site }
-        save()
-      }
     },
     selectAccount: (site, id) => {
       if (!cache.accounts[site].some((a) => a.id === id)) return false

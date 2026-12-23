@@ -14,6 +14,7 @@ import { Rpc } from "@opencode/plugin/rpc"
  */
 const nullableString = { type: ["string", "null"] } as const
 const nullableNumber = { type: ["number", "null"] } as const
+const limitKSchema = { type: "integer", minimum: 1, maximum: 20000 } as const
 
 const siteEnum = { type: "string", enum: ["cn", "intl"] } as const
 const checkinSchema = {
@@ -29,6 +30,23 @@ const checkinSchema = {
     error: nullableString,
   },
   required: ["site", "active", "checkedInToday", "pending", "credit", "fetchedAt", "stale", "error"],
+  additionalProperties: false,
+} as const
+const travelSchema = {
+  type: "object",
+  properties: {
+    site: siteEnum,
+    active: { type: "boolean" },
+    state: { type: "string", enum: ["idle", "traveling", "arrived", "done"] },
+    canDepart: { type: "boolean" },
+    canClaim: { type: "boolean" },
+    rewardCredit: { type: "number" },
+    arriveAt: nullableNumber,
+    fetchedAt: nullableString,
+    stale: { type: "boolean" },
+    error: nullableString,
+  },
+  required: ["site", "active", "state", "canDepart", "canClaim", "rewardCredit", "arriveAt", "fetchedAt", "stale", "error"],
   additionalProperties: false,
 } as const
 const siteInfoSchema = {
@@ -57,7 +75,7 @@ export const CodebuddyQuota = Rpc.define({
     read: {
       input: {
         type: "object",
-        properties: { site: siteEnum },
+        properties: { site: siteEnum, accountId: nullableString },
         additionalProperties: false,
       },
       output: {
@@ -85,6 +103,8 @@ export const CodebuddyQuota = Rpc.define({
           sites: { type: "array", items: siteInfoSchema },
           // The active site's check-in state (null when unavailable).
           checkin: { type: ["object", "null"], properties: checkinSchema.properties, required: checkinSchema.required, additionalProperties: false },
+          // The active site's cat-travel state (null when unavailable).
+          travel: { type: ["object", "null"], properties: travelSchema.properties, required: travelSchema.required, additionalProperties: false },
           // Active model-level rate limits for this site (empty when none).
           rateLimits: {
             type: "array",
@@ -128,21 +148,25 @@ export const CodebuddyQuota = Rpc.define({
           refreshMinutes: { type: "number" },
           overwrite_config: { type: "boolean" },
           auto_activities: { type: "boolean" },
+          contextK: { type: "number" },
+          outputK: { type: "number" },
         },
-        required: ["refreshMinutes", "overwrite_config", "auto_activities"],
+        required: ["refreshMinutes", "overwrite_config", "auto_activities", "contextK", "outputK"],
         additionalProperties: false,
       },
     },
     setConfig: {
       input: {
         type: "object",
-        // Both fields are optional: a caller changes only what it touched. The
-        // server preserves the other field's current disk value, so a stale
+        // Every field is optional: a caller changes only what it touched. The
+        // server preserves the other fields' current disk values, so a stale
         // value sent by a concurrent write can never overwrite a newer one.
         properties: {
           refreshMinutes: { type: "integer", minimum: 1, maximum: 30 },
           overwrite_config: { type: "boolean" },
           auto_activities: { type: "boolean" },
+          contextK: limitKSchema,
+          outputK: limitKSchema,
         },
         required: [],
         additionalProperties: false,
@@ -154,9 +178,11 @@ export const CodebuddyQuota = Rpc.define({
           refreshMinutes: { type: "number" },
           overwrite_config: { type: "boolean" },
           auto_activities: { type: "boolean" },
+          contextK: { type: "number" },
+          outputK: { type: "number" },
           error: nullableString,
         },
-        required: ["ok", "refreshMinutes", "overwrite_config", "auto_activities", "error"],
+        required: ["ok", "refreshMinutes", "overwrite_config", "auto_activities", "contextK", "outputK", "error"],
         additionalProperties: false,
       },
     },
@@ -274,7 +300,7 @@ export const CodebuddyQuota = Rpc.define({
     checkinClaim: {
       input: {
         type: "object",
-        properties: { site: siteEnum },
+        properties: { site: siteEnum, accountId: nullableString },
         required: ["site"],
         additionalProperties: false,
       },
@@ -287,6 +313,38 @@ export const CodebuddyQuota = Rpc.define({
           error: nullableString,
         },
         required: ["ok", "alreadyCheckedIn", "credit", "error"],
+        additionalProperties: false,
+      },
+    },
+    travelClaim: {
+      input: {
+        type: "object",
+        properties: { site: siteEnum, accountId: nullableString },
+        required: ["site"],
+        additionalProperties: false,
+      },
+      output: {
+        type: "object",
+        properties: {
+          ok: { type: "boolean" },
+          credit: { type: "number" },
+          error: nullableString,
+        },
+        required: ["ok", "credit", "error"],
+        additionalProperties: false,
+      },
+    },
+    travelDepart: {
+      input: {
+        type: "object",
+        properties: { site: siteEnum, accountId: nullableString },
+        required: ["site"],
+        additionalProperties: false,
+      },
+      output: {
+        type: "object",
+        properties: { ok: { type: "boolean" }, error: nullableString },
+        required: ["ok", "error"],
         additionalProperties: false,
       },
     },

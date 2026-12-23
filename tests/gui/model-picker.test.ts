@@ -285,7 +285,7 @@ describe("registerModelPicker", () => {
     expect(findNodes(tree, (n: any) => n.kind === "field").length).toBe(1)
     expect(findNodes(tree, (n: any) => n.kind === "textInput").length).toBe(0)
     // Resolve the catalog; the picker should now render real rows.
-    resolveRpc({ catalogStatus: "ok", supportedCatalogVersion: "v9", catalogVersion: "v9", providers })
+    resolveRpc({ catalogStatus: "ok", supportedCatalogVersion: "v10", catalogVersion: "v10", providers })
     await Promise.resolve()
     expect(() => host.spec().render(view)).not.toThrow()
   })

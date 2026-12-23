@@ -39,7 +39,6 @@ describe("switchAccount through the real cache file", () => {
       const initial: TokenCache = {
         accounts: { cn: [cnCompany, cnPersonal], intl: [] },
         activeId: { cn: cnCompany.id, intl: null },
-        selected: "cn",
         aliases: {},
       }
       writeFileSync(file, JSON.stringify({ refresh_minutes: 15, auth: initial }))

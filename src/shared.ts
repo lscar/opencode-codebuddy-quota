@@ -44,3 +44,20 @@ export interface CheckinState {
   stale: boolean
   error: string | null
 }
+
+/** The five dialog states collapse onto four wire states; `done` covers claimed and daily-limit. */
+export type TravelViewState = "idle" | "traveling" | "arrived" | "done"
+
+/** The cat-travel state shown in the GUI dialog. `active:false` hides the whole row. */
+export interface TravelState {
+  site: Site
+  active: boolean
+  state: TravelViewState
+  canDepart: boolean
+  canClaim: boolean
+  rewardCredit: number
+  arriveAt: number | null
+  fetchedAt: string | null
+  stale: boolean
+  error: string | null
+}

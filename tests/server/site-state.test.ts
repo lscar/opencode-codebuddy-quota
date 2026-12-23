@@ -1,7 +1,7 @@
 import { describe, expect, it } from "bun:test"
 import type { SiteAuth } from "../../src/server/login"
 import { archive, type TokenCache } from "../../src/server/token-store"
-import { availableSites, currentSite, siteInfo } from "../../src/server/site-state"
+import { availableSites, siteInfo } from "../../src/server/site-state"
 
 const auth = (over: Partial<SiteAuth> = {}): SiteAuth => ({
   id: "cn:u1",
@@ -20,7 +20,6 @@ const auth = (over: Partial<SiteAuth> = {}): SiteAuth => ({
 const empty = (): TokenCache => ({
   accounts: { cn: [], intl: [] },
   activeId: { cn: null, intl: null },
-  selected: "cn",
 })
 
 describe("availableSites", () => {
@@ -43,21 +42,10 @@ describe("availableSites", () => {
   })
 })
 
-describe("currentSite", () => {
-  it("falls back to the only available site when the selected one is unavailable", () => {
-    const c: TokenCache = { ...archive(empty(), auth()), selected: "intl" }
-    expect(currentSite(c)).toBe("cn")
-  })
-  it("keeps selected when nothing is available", () => {
-    expect(currentSite({ ...empty(), selected: "intl" })).toBe("intl")
-  })
-})
-
 describe("siteInfo", () => {
   it("reports availability and account briefs for each site", () => {
     const c = archive(empty(), auth())
     const info = siteInfo(c)
-    expect(info.selected).toBe("cn")
     const cn = info.sites.find((s) => s.site === "cn")!
     const intl = info.sites.find((s) => s.site === "intl")!
     expect(cn.available).toBe(true)

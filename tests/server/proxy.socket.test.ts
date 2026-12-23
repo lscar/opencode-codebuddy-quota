@@ -29,7 +29,6 @@ const store = () =>
     load: () => ({
       accounts: { cn: [auth()], intl: [] },
       activeId: { cn: "cn:u1", intl: null },
-      selected: "cn",
     }),
     persist: () => {},
   })

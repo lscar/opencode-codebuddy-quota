@@ -22,18 +22,18 @@ export interface Reading {
 }
 
 export interface QuotaSource {
-  read(site: Site, signal?: AbortSignal): Promise<Reading>
+  read(site: Site, signal?: AbortSignal, accountId?: string): Promise<Reading>
   /**
    * Called after a fresh login. Drops the failure cooldown *and* the cached
    * reading, so the next read re-fetches with the new token instead of serving
    * the old account's numbers from the 30-second cache.
    */
-  clearFailure(site: Site): void
+  clearFailure(site: Site, accountId?: string): void
 }
 
 export interface QuotaSourceDeps {
   /** Site-based fetch callback; the server wraps it over store.ensureFresh + fetchUpstream. */
-  readForSite: (site: Site, signal?: AbortSignal) => Promise<UpstreamReading>
+  readForSite: (site: Site, signal?: AbortSignal, accountId?: string) => Promise<UpstreamReading>
   now?: () => number
   minRefreshMs?: number
 }
@@ -58,11 +58,17 @@ interface SiteState {
 
 const newState = (): SiteState => ({ cached: null, failedAt: null, lastError: null, inflight: null, epoch: 0 })
 
-/** Per-site cache: one broken site cannot starve the other. */
+/** Cache keyed by (site, accountId); one account cannot starve or leak into another.
+ * An omitted accountId maps to `${site}:${site}`, preserving the legacy per-site behavior. */
 export function createQuotaSource(deps: QuotaSourceDeps): QuotaSource {
   const now = deps.now ?? Date.now
   const minRefreshMs = deps.minRefreshMs ?? MIN_REFRESH_MS
-  const states: Record<Site, SiteState> = { cn: newState(), intl: newState() }
+  const states: Record<string, SiteState> = {}
+  const keyOf = (site: Site, accountId?: string) => `${site}:${accountId ?? site}`
+  const stateOf = (site: Site, accountId?: string): SiteState => {
+    const key = keyOf(site, accountId)
+    return states[key] ?? (states[key] = newState())
+  }
 
   const ageOf = (at: number) => Math.max(0, Math.round((now() - at) / 1000))
   const fresh = (r: UpstreamReading): Reading => ({ ...r, stale: false, error: null, cached: false, ageSeconds: 0 })
@@ -74,10 +80,10 @@ export function createQuotaSource(deps: QuotaSourceDeps): QuotaSource {
       ? { ...state.cached.reading, stale: true, error, cached: false, ageSeconds: ageOf(state.cached.at) }
       : { ...EMPTY, stale: true, error }
 
-  const load = async (site: Site, state: SiteState, signal?: AbortSignal): Promise<Reading> => {
+  const load = async (site: Site, state: SiteState, signal?: AbortSignal, accountId?: string): Promise<Reading> => {
     const epoch = state.epoch
     try {
-      const reading = await deps.readForSite(site, signal)
+      const reading = await deps.readForSite(site, signal, accountId)
       // A clearFailure (new login / account switch) may have happened while
       // this request was in flight. Its result belongs to the old token: do
       // not cache it AND do not hand it to the GUI, or the old account's
@@ -98,8 +104,8 @@ export function createQuotaSource(deps: QuotaSourceDeps): QuotaSource {
   }
 
   return {
-    clearFailure(site) {
-      const state = states[site]
+    clearFailure(site, accountId) {
+      const state = stateOf(site, accountId)
       state.epoch += 1
       state.failedAt = null
       state.lastError = null
@@ -108,8 +114,8 @@ export function createQuotaSource(deps: QuotaSourceDeps): QuotaSource {
       // with the new token instead of awaiting the stale in-flight one.
       state.inflight = null
     },
-    async read(site, signal) {
-      const state = states[site]
+    async read(site, signal, accountId) {
+      const state = stateOf(site, accountId)
       if (signal?.aborted) return fallback(state, String(signal.reason ?? "aborted"))
       if (state.cached && now() - state.cached.at < minRefreshMs) return fromCache(state.cached)
       if (state.failedAt !== null && now() - state.failedAt < minRefreshMs) {
@@ -120,7 +126,7 @@ export function createQuotaSource(deps: QuotaSourceDeps): QuotaSource {
         // request taken it while this one was still in flight. Only the current
         // owner may clear it — otherwise a late old request would drop the new
         // one's slot and cause a redundant upstream call.
-        const pending = load(site, state, signal).finally(() => {
+        const pending = load(site, state, signal, accountId).finally(() => {
           if (state.inflight === pending) state.inflight = null
         })
         state.inflight = pending
