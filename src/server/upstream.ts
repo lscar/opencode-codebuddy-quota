@@ -1,5 +1,6 @@
 import { apiHeaders } from "./headers"
 import type { SiteAuth } from "./login"
+import { withRetry } from "./retry"
 
 export interface UpstreamReading {
   remaining: number
@@ -16,6 +17,7 @@ export interface FetchUpstreamOptions {
   signal?: AbortSignal
   fetchImpl?: typeof fetch
   now?: () => number
+  sleep?: (ms: number) => Promise<void>
 }
 
 const num = (v: unknown): number => {
@@ -37,13 +39,16 @@ async function fetchUserResource(
   const doFetch = opts.fetchImpl ?? fetch
   // Resource endpoint is on the intl endpoint host for personal accounts.
   const url = `${auth.endpoint}/v2/billing/meter/get-user-resource`
-  const response = await doFetch(url, {
-    method: "POST",
-    headers: { ...apiHeaders(auth), "Content-Type": "application/json" },
-    body: "{}",
-    signal: opts.signal,
-  })
-  if (!response.ok) throw new Error(`upstream HTTP ${response.status}`)
+  const response = await withRetry(async () => {
+    const res = await doFetch(url, {
+      method: "POST",
+      headers: { ...apiHeaders(auth), "Content-Type": "application/json" },
+      body: "{}",
+      signal: opts.signal,
+    })
+    if (!res.ok) throw new Error(`upstream HTTP ${res.status}`)
+    return res
+  }, { signal: opts.signal, sleep: opts.sleep })
   const payload = (await response.json()) as {
     code?: number
     msg?: string
@@ -114,14 +119,16 @@ export async function fetchUpstream(opts: FetchUpstreamOptions): Promise<Upstrea
 
   const doFetch = opts.fetchImpl ?? fetch
   const url = `${opts.auth.usageHost}/v2/billing/meter/get-enterprise-user-usage`
-  const response = await doFetch(url, {
-    method: "POST",
-    headers: { ...apiHeaders(opts.auth), "Content-Type": "application/json" },
-    body: "{}",
-    signal: opts.signal,
-  })
-
-  if (!response.ok) throw new Error(`upstream HTTP ${response.status}`)
+  const response = await withRetry(async () => {
+    const res = await doFetch(url, {
+      method: "POST",
+      headers: { ...apiHeaders(opts.auth), "Content-Type": "application/json" },
+      body: "{}",
+      signal: opts.signal,
+    })
+    if (!res.ok) throw new Error(`upstream HTTP ${res.status}`)
+    return res
+  }, { signal: opts.signal, sleep: opts.sleep })
 
   const payload = (await response.json()) as {
     code?: number

@@ -70,6 +70,18 @@ describe("fetchUpstream", () => {
     await expect(fetchUpstream({ auth, fetchImpl: bad })).rejects.toThrow("upstream HTTP 500")
   })
 
+  it("recovers from a transient 502 on the enterprise usage endpoint", async () => {
+    let attempts = 0
+    const fetchImpl = (async () => {
+      attempts++
+      if (attempts === 1) return new Response("", { status: 502 })
+      return new Response(JSON.stringify({ code: 0, data: usage() }), { status: 200 })
+    }) as unknown as typeof fetch
+    const r = await fetchUpstream({ auth, fetchImpl, sleep: () => Promise.resolve() })
+    expect(attempts).toBe(2)
+    expect(r.used).toBe(754.44)
+  })
+
   it("throws when credit or limitNum is missing", async () => {
     await expect(fetchUpstream({ auth, fetchImpl: ok({ limitNum: 7000 }) })).rejects.toThrow("credit/limitNum")
   })
@@ -85,6 +97,28 @@ describe("personal account quota (get-user-resource)", () => {
     ...auth, enterpriseId: null,
     endpoint: "https://www.codebuddy.ai", usageHost: "https://www.codebuddy.ai",
   }
+
+  it("recovers from a socket reset on the personal resource endpoint", async () => {
+    let attempts = 0
+    const fetchImpl = (async () => {
+      attempts++
+      if (attempts === 1) throw new Error("ECONNRESET: The socket connection was closed unexpectedly")
+      return new Response(JSON.stringify(resourceBody), { status: 200 })
+    }) as unknown as typeof fetch
+    const r = await fetchUpstream({ auth: personal, fetchImpl, sleep: () => Promise.resolve() })
+    expect(attempts).toBe(2)
+    expect(r.total).toBe(380)
+  })
+
+  it("throws through on a non-transient error without retrying", async () => {
+    let attempts = 0
+    const fetchImpl = (async () => {
+      attempts++
+      return new Response("{}", { status: 500 })
+    }) as unknown as typeof fetch
+    await expect(fetchUpstream({ auth: personal, fetchImpl, sleep: () => Promise.resolve() })).rejects.toThrow("upstream HTTP 500")
+    expect(attempts).toBe(1)
+  })
 
   const resourceBody = {
     code: 0,

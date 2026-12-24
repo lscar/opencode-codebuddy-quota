@@ -5,6 +5,8 @@ import { apiHeaders, channelHeaders } from "./headers"
 import { SITE_ENDPOINTS } from "./login"
 import type { ModelsListResponse } from "./models-endpoint"
 import { isJsonContentType, isQuotaExhausted, normalizeUpstreamError } from "./openai-error"
+import { withRetry } from "./retry"
+import { anySignal, cancellableTimeoutSignal } from "./signal"
 import { collectSse, collectSseFromStream, toChatCompletion } from "./stream-collect"
 import type { TokenStore } from "./token-store"
 
@@ -15,6 +17,9 @@ import type { TokenStore } from "./token-store"
  * probe can tell its own gateway from another OpenCode instance on the port.
  */
 export const HEALTH_BODY = '{"status":"ok","service":"codebuddy-quota"}'
+
+/** Connection-phase cap for proxy retries; cleared once response headers arrive. */
+const UPSTREAM_CONNECT_TIMEOUT_MS = 15_000
 
 const NONCE_KEY = Symbol.for("codebuddy-quota.gateway.nonce")
 
@@ -111,6 +116,10 @@ export interface HandleRequestDeps {
   models?: (site: Site) => Promise<ModelsListResponse>
   /** Optional best-effort recorder of model-level 429 limits. */
   rateLimitStore?: RateLimitStore
+  /** Injectable for tests; defaults to real timers. */
+  sleep?: (ms: number) => Promise<void>
+  /** Injectable connection timeout for tests; defaults to 15s. Zero disables it. */
+  connectTimeoutMs?: number
 }
 
 /** Emit OpenAI's error envelope, not a stack trace or a gateway-specific body. */
@@ -270,21 +279,79 @@ export async function handleRequest(
 
   let upstream: Response
   try {
-    upstream = await doFetch(url, {
-      method: "POST",
-      headers: {
+    // Retry only before any byte has been sent to the client: once headers are
+    // flushed a second attempt would interleave outputs or double-bill a stream.
+    // Cap only the connection phase — a successful response may stream for long.
+    upstream = await withRetry(async () => {
+      // Cap only the header-wait phase with a dedicated signal; once headers
+      // arrive `detach()` clears the timer without aborting, so a long SSE
+      // stream is governed solely by the client's signal. A non-positive
+      // timeout disables the cap entirely — no timer, no race, ever fires.
+      const timeoutMs = deps.connectTimeoutMs ?? UPSTREAM_CONNECT_TIMEOUT_MS
+      const timeout = timeoutMs > 0 ? cancellableTimeoutSignal(timeoutMs) : null
+      let onAbort = () => {}
+      const aborted = timeout
+        ? new Promise<never>((_, reject) => {
+            onAbort = () => {
+              const timeoutError = new Error("upstream connect timeout") as Error & { connectTimeout?: boolean }
+              timeoutError.connectTimeout = true
+              reject(timeoutError)
+            }
+            timeout.addEventListener("abort", onAbort, { once: true })
+          })
+        : null
+      let response: Response | undefined
+      let succeeded = false
+      const headers: Record<string, string> = {
         ...(isChat ? apiHeaders(auth, { accept: "text/event-stream" }) : apiHeaders(auth)),
         // Only intl is channel-gated; keep CN's existing header set untouched.
         ...(site === "intl" ? channelHeaders() : {}),
         "Content-Type": "application/json",
-      },
-      body,
-      signal: deps.signal,
-    })
+      }
+      // The fetch must observe BOTH the client's signal and the connect timeout:
+      // on timeout the combined signal aborts, cancelling the hung fetch instead
+      // of leaking the connection while a retry starts a second one.
+      const inputs = deps.signal ? (timeout ? [deps.signal, timeout] : [deps.signal]) : timeout ? [timeout] : []
+      const combined = anySignal(inputs)
+      const fetchPromise = doFetch(url, { method: "POST", headers, body, signal: combined })
+      // A race the fetch loses must never surface as an unhandled rejection,
+      // and its diagnostic value should survive in the log.
+      fetchPromise.catch((e) => {
+        deps.log?.(`proxy fetch settled after race: ${String((e as Error)?.message ?? e)}`)
+      })
+      try {
+        response = await Promise.race(
+          aborted ? [fetchPromise, aborted] : [fetchPromise],
+        )
+        succeeded = true
+      } finally {
+        if (timeout) {
+          if (succeeded) timeout.detach()
+          else timeout.cancel()
+          timeout.removeEventListener("abort", onAbort)
+        }
+        // The success path never aborts the combined signal, so its abort-time
+        // cleanup would never run; dispose the client-signal listener here.
+        combined.dispose()
+      }
+      if (response.status === 502 || response.status === 503 || response.status === 504) {
+        void response.body?.cancel().catch(() => {})
+        throw new Error(`upstream HTTP ${response.status}`)
+      }
+      return response
+    }, { signal: deps.signal, sleep: deps.sleep })
   } catch (err) {
     deps.log?.(`proxy upstream error: ${String((err as Error)?.message ?? err)}`)
     res.status(502)
     res.end() // never echo internal error detail (host/path) to the caller
+    return
+  }
+
+  // The client may have disconnected while headers were in flight; release the
+  // body and do not hand an aborted response to the streaming/aggregate path.
+  if (deps.signal?.aborted) {
+    void upstream.body?.cancel().catch(() => {})
+    res.end()
     return
   }
 
@@ -302,6 +369,12 @@ export async function handleRequest(
     // Aggregate through a reader rather than `text()`: a client that walks away
     // must not still pay for the whole completion. Abort ends the response so
     // `createProxy`'s catch sees a closed socket, not an unhandled rejection.
+    // The client may have aborted while headers were in flight; bail out before
+    // touching the body, otherwise `read()` would throw a stray AbortError.
+    if (deps.signal?.aborted) {
+      res.end()
+      return
+    }
     const body = upstream.body
     let text: string
     if (body) {

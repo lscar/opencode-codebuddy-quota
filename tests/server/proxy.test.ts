@@ -315,18 +315,23 @@ describe("handleRequest", () => {
     expect(res.headers["content-encoding"]).toBeUndefined()
   })
 
-  it("passes the client abort signal through to the upstream fetch", async () => {
+  it("propagates a client abort to the upstream fetch while it is in flight", async () => {
     const controller = new AbortController()
     let seen: AbortSignal | undefined
     const fetchImpl = (async (_u: string | URL | Request, init?: RequestInit) => {
       seen = init?.signal as AbortSignal | undefined
+      // Abort while the fetch is pending — propagation must reach the combined
+      // signal so a disconnected client cancels the upstream call.
+      controller.abort()
+      await new Promise((r) => setTimeout(r, 10))
+      expect(seen!.aborted).toBe(true)
       return new Response('data: [DONE]\n\n', { status: 200, headers: { "content-type": "text/event-stream" } })
     }) as unknown as typeof fetch
     const req: ProxyRequest = { url: "/cn/v2/chat/completions", method: "POST" }
     await handleRequest(req, resDouble(), {
       store: storeWith(), fetchImpl, readBody: async () => "{}", signal: controller.signal,
     })
-    expect(seen).toBe(controller.signal)
+    expect(seen).toBeDefined()
   })
 
   it("passes non-200 status and body through unchanged", async () => {
@@ -769,26 +774,29 @@ describe("handleRequest", () => {
   it("stops aggregating and cancels the upstream body once the client aborts", async () => {
     // A non-streaming client that disconnects must not still pay for the whole
     // completion, so the aggregate reader has to honour `deps.signal`.
+    // Note: the stream is created inside fetchImpl — Bun auto-pulls a created
+    // stream once, so an abort inside a module-scope stream's first pull would
+    // fire before handleRequest even runs.
     const controller = new AbortController()
     let pulls = 0
     let cancelled = false
     const encoder = new TextEncoder()
-    const sseBody = new ReadableStream<Uint8Array>({
-      pull(c) {
-        pulls += 1
-        if (pulls === 1) {
-          c.enqueue(encoder.encode('data: {"id":"c1","choices":[{"index":0,"delta":{"content":"hi"}}]}\n\n'))
-          controller.abort() // the client walks away mid-stream
-          return
-        }
-        c.enqueue(encoder.encode('data: {"id":"c1","choices":[{"index":0,"delta":{"content":" more"}}]}\n\n'))
-        c.close()
-      },
-      cancel() { cancelled = true },
-    })
-    const fetchImpl = (async () =>
-      new Response(sseBody, { status: 200, headers: { "content-type": "text/event-stream" } })
-    ) as unknown as typeof fetch
+    const fetchImpl = (async () => {
+      const sseBody = new ReadableStream<Uint8Array>({
+        pull(c) {
+          pulls += 1
+          if (pulls === 1) {
+            c.enqueue(encoder.encode('data: {"id":"c1","choices":[{"index":0,"delta":{"content":"hi"}}]}\n\n'))
+            controller.abort() // the client walks away mid-stream
+            return
+          }
+          c.enqueue(encoder.encode('data: {"id":"c1","choices":[{"index":0,"delta":{"content":" more"}}]}\n\n'))
+          c.close()
+        },
+        cancel() { cancelled = true },
+      })
+      return new Response(sseBody, { status: 200, headers: { "content-type": "text/event-stream" } })
+    }) as unknown as typeof fetch
     const res = resDouble()
     await handleRequest({ url: "/cn/v2/chat/completions", method: "POST" }, res, {
       store: storeWith(), fetchImpl, signal: controller.signal,
@@ -799,6 +807,135 @@ describe("handleRequest", () => {
     // Nothing is written: the response was ended without a body.
     expect(res.chunks.join("")).toBe("")
     expect(res.headers["content-type"]).toBeUndefined()
+  })
+
+  it("retries a chat request once after an ECONNRESET before writing headers", async () => {
+    let attempts = 0
+    const fetchImpl = (async () => {
+      attempts++
+      if (attempts === 1) throw new Error("ECONNRESET: The socket connection was closed unexpectedly")
+      return new Response("data: [DONE]\n\n", { status: 200, headers: { "content-type": "text/event-stream" } })
+    }) as unknown as typeof fetch
+    const res = resDouble()
+    await handleRequest({ url: "/cn/v2/chat/completions", method: "POST" }, res, {
+      store: storeWith(), fetchImpl, sleep: () => Promise.resolve(),
+      readBody: async () => JSON.stringify({ model: "m", messages: [] }),
+    })
+    expect(attempts).toBe(2)
+    expect(res.statusCode).toBe(200)
+    expect(res.chunks.join("")).toBe("data: [DONE]\n\n")
+  })
+
+  it("returns 502 after 3 failed attempts without retrying a client abort", async () => {
+    let attempts = 0
+    const fetchImpl = (async () => {
+      attempts++
+      throw new Error("upstream HTTP 502")
+    }) as unknown as typeof fetch
+    const res = resDouble()
+    await handleRequest({ url: "/cn/v2/chat/completions", method: "POST" }, res, {
+      store: storeWith(), fetchImpl, sleep: () => Promise.resolve(),
+      readBody: async () => JSON.stringify({ model: "m", messages: [] }),
+    })
+    expect(attempts).toBe(3)
+    expect(res.statusCode).toBe(502)
+    expect(res.chunks.join("")).toBe("")
+  })
+
+  it("aborts the hung fetch on connect timeout so a retry does not leak the connection", async () => {
+    // The first attempt hangs; the connect timeout must abort ITS fetch signal
+    // (not just the local race), otherwise the hung connection leaks while the
+    // retry opens a second one.
+    const signalsSeen: AbortSignal[] = []
+    const fetchImpl = (async (_u: string | URL | Request, init?: RequestInit) => {
+      signalsSeen.push(init?.signal as AbortSignal)
+      if (signalsSeen.length === 1) {
+        return new Promise<Response>(() => {}) // never settles — hung upstream
+      }
+      return new Response("data: [DONE]\n\n", { status: 200, headers: { "content-type": "text/event-stream" } })
+    }) as unknown as typeof fetch
+    const res = resDouble()
+    await handleRequest({ url: "/cn/v2/chat/completions", method: "POST" }, res, {
+      store: storeWith(), fetchImpl, sleep: () => Promise.resolve(), connectTimeoutMs: 20,
+      readBody: async () => JSON.stringify({ model: "m", messages: [] }),
+    })
+    expect(signalsSeen.length).toBe(2)
+    // The first attempt's signal must have been aborted by the connect timeout.
+    await new Promise((r) => setTimeout(r, 5))
+    expect(signalsSeen[0].aborted).toBe(true)
+    expect(res.statusCode).toBe(200)
+  })
+
+  it("treats a non-positive connectTimeoutMs as disabled, not as an immediate timeout", async () => {
+    // 0 must DISABLE the connect cap. A large-fake-timer implementation would
+    // overflow setTimeout (clamped to 1ms) and fail every attempt instantly.
+    const errors: string[] = []
+    let attempts = 0
+    const fetchImpl = (async () => {
+      attempts++
+      await new Promise((r) => setTimeout(r, 30)) // slower than any clamped 1ms timer
+      return new Response("data: [DONE]\n\n", { status: 200, headers: { "content-type": "text/event-stream" } })
+    }) as unknown as typeof fetch
+    const res = resDouble()
+    await handleRequest({ url: "/cn/v2/chat/completions", method: "POST" }, res, {
+      store: storeWith(), fetchImpl, sleep: () => Promise.resolve(), connectTimeoutMs: 0,
+      readBody: async () => JSON.stringify({ model: "m", messages: [] }),
+      log: (m) => errors.push(m),
+    })
+    expect(attempts).toBe(1)
+    expect(res.statusCode).toBe(200)
+    expect(errors.every((e) => !e.includes("connect timeout"))).toBe(true)
+  })
+
+  it("retries a 503 response object (not only thrown errors)", async () => {
+    let attempts = 0
+    const fetchImpl = (async () => {
+      attempts++
+      if (attempts === 1) return new Response("", { status: 503 })
+      return new Response("data: [DONE]\n\n", { status: 200, headers: { "content-type": "text/event-stream" } })
+    }) as unknown as typeof fetch
+    const res = resDouble()
+    await handleRequest({ url: "/cn/v2/chat/completions", method: "POST" }, res, {
+      store: storeWith(), fetchImpl, sleep: () => Promise.resolve(),
+      readBody: async () => JSON.stringify({ model: "m", messages: [] }),
+    })
+    expect(attempts).toBe(2)
+    expect(res.statusCode).toBe(200)
+    expect(res.chunks.join("")).toBe("data: [DONE]\n\n")
+  })
+
+  it("does not hand an aborted response to the aggregate path when the client left during header wait", async () => {
+    // The client disconnects while the first attempt is still in flight; the
+    // response that arrives afterwards must be cancelled, never aggregated.
+    const controller = new AbortController()
+    let cancelled = false
+    let attempts = 0
+    const encoder = new TextEncoder()
+    const fetchImpl = (async () => {
+      attempts++
+      const sseBody = new ReadableStream<Uint8Array>({
+        pull(c) {
+          c.enqueue(encoder.encode('data: {"id":"c1","choices":[{"index":0,"delta":{"content":"hi"}}]}\n\n'))
+          c.close()
+        },
+        cancel() { cancelled = true },
+      })
+      if (attempts === 1) {
+        controller.abort() // client leaves before headers arrive
+      }
+      return new Response(sseBody, { status: 200, headers: { "content-type": "text/event-stream" } })
+    }) as unknown as typeof fetch
+    const res = resDouble()
+    await handleRequest({ url: "/cn/v2/chat/completions", method: "POST" }, res, {
+      store: storeWith(), fetchImpl, signal: controller.signal, sleep: () => Promise.resolve(),
+      readBody: async () => JSON.stringify({ model: "m", messages: [], stream: false }),
+    })
+    expect(attempts).toBe(1)
+    expect(cancelled).toBe(true)
+    // Nothing was written to the client: status() was never called (the double
+    // only records headers once status() ran), so no head, no body chunks.
+    expect(res.headers["content-type"]).toBeUndefined()
+    expect(res.chunks.join("")).toBe("")
   })
 
 })
