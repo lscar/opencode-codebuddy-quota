@@ -8,6 +8,7 @@ import {
   SITE_ENDPOINTS,
   type TokenPair,
 } from "../../src/server/login"
+import { USER_AGENT } from "../../src/server/headers"
 
 /** Build an unsigned JWT-shaped string with the given payload (header.payload.sig). */
 const jwtWith = (payload: Record<string, unknown>): string => {
@@ -45,26 +46,22 @@ describe("decodeJwtPayload", () => {
 })
 
 describe("SITE_ENDPOINTS", () => {
-  it("maps cn to the Tencent endpoint and codebuddy.cn usage host", () => {
-    expect(SITE_ENDPOINTS.cn.endpoint).toBe("https://copilot.tencent.com")
-    expect(SITE_ENDPOINTS.cn.usageHost).toBe("https://www.codebuddy.cn")
-  })
-  it("maps intl to codebuddy.ai for both endpoint and usage", () => {
-    expect(SITE_ENDPOINTS.intl.endpoint).toBe("https://www.codebuddy.ai")
-    expect(SITE_ENDPOINTS.intl.usageHost).toBe("https://www.codebuddy.ai")
+  it("maps cn and intl to their WorkBuddy hosts", () => {
+    expect(SITE_ENDPOINTS.cn).toBe("https://www.workbuddy.cn")
+    expect(SITE_ENDPOINTS.intl).toBe("https://www.workbuddy.ai")
   })
 })
 
 describe("authFromToken", () => {
-  it("builds a cn SiteAuth with id, uid, enterpriseId, realmDomain and endpoints", () => {
+  it("builds a cn SiteAuth with id, uid, enterpriseId and single endpoint", () => {
     const now = 1_000_000
     const auth = authFromToken("cn", pair, () => now)
     expect(auth.id).toBe("cn:00000000-0000-0000-0000-000000000001")
     expect(auth.uid).toBe(cnPayload.sub)
     expect(auth.enterpriseId).toBe("ent-test-001")
-    expect(auth.realmDomain).toBe("www.codebuddy.cn")
-    expect(auth.endpoint).toBe("https://copilot.tencent.com")
-    expect(auth.usageHost).toBe("https://www.codebuddy.cn")
+    expect(auth.endpoint).toBe("https://www.workbuddy.cn")
+    expect(auth).not.toHaveProperty("realmDomain")
+    expect(auth).not.toHaveProperty("usageHost")
     expect(auth.expiresAt).toBe(now + 2419200 * 1000)
     expect(auth.refreshExpiresAt).toBe(now + 2592000 * 1000)
     expect(auth.accessToken).toBe(pair.accessToken)
@@ -75,9 +72,8 @@ describe("authFromToken", () => {
     const intlPair: TokenPair = { ...pair, accessToken: jwtWith(intlPayload) }
     const auth = authFromToken("intl", intlPair, () => 0)
     expect(auth.enterpriseId).toBe(null)
-    expect(auth.realmDomain).toBe("www.codebuddy.ai")
     expect(auth.id).toBe("intl:00000000-0000-0000-0000-000000000002")
-    expect(auth.endpoint).toBe("https://www.codebuddy.ai")
+    expect(auth.endpoint).toBe("https://www.workbuddy.ai")
   })
 })
 
@@ -98,6 +94,7 @@ describe("getAuthState", () => {
     expect(url).toContain("/v2/plugin/auth/state?platform=CLI")
     expect(headers["X-No-Authorization"]).toBe("true")
     expect(headers["X-No-User-Id"]).toBe("true")
+    expect(headers["User-Agent"]).toBe(USER_AGENT)
     expect(r.state).toBe("st-1")
     expect(r.authUrl).toContain("state=st-1")
   })

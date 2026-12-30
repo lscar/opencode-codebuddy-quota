@@ -18,11 +18,7 @@ const auth = (site: Site, uid: string): SiteAuth => ({
   expiresAt: Date.now() + 3_600_000,
   refreshExpiresAt: Date.now() + 86_400_000,
   uid,
-  enterpriseId: null,
-  realmDomain: site === "cn" ? "www.codebuddy.cn" : "www.codebuddy.ai",
-  endpoint: site === "cn" ? "https://copilot.tencent.com" : "https://www.codebuddy.ai",
-  usageHost: site === "cn" ? "https://www.codebuddy.cn" : "https://www.codebuddy.ai",
-})
+  enterpriseId: null,  endpoint: site === "cn" ? "https://copilot.tencent.com" : "https://www.codebuddy.ai",})
 
 const numbers = (): Reading => ({
   remaining: 6000, used: 1000, total: 7000,

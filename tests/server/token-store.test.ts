@@ -23,11 +23,7 @@ const auth = (over: Partial<SiteAuth> = {}): SiteAuth => ({
   expiresAt: 1_000_000,
   refreshExpiresAt: 2_000_000,
   uid: "u1",
-  enterpriseId: "ent-1",
-  realmDomain: "www.codebuddy.cn",
-  endpoint: "https://copilot.tencent.com",
-  usageHost: "https://www.codebuddy.cn",
-  ...over,
+  enterpriseId: "ent-1",  endpoint: "https://copilot.tencent.com",  ...over,
 })
 
 const emptyCache = (): TokenCache => ({
@@ -86,6 +82,28 @@ describe("readCache / writeCache / cachePath", () => {
     expect(written).toContain("accounts")
     const read = readCache(() => written)
     expect(activeAccount(read, "cn")?.accessToken).toBe("a1")
+  })
+
+  it("normalizes cached account endpoints to the current SITE_ENDPOINTS on read", () => {
+    const raw = JSON.stringify({
+      accounts: {
+        // Legacy cache rows still carry realmDomain and usageHost; they are ignored.
+        cn: [{ ...auth({ endpoint: "https://copilot.tencent.com" }), realmDomain: "www.codebuddy.cn", usageHost: "https://www.codebuddy.cn" }],
+        intl: [{ ...auth({ id: "intl:u2", uid: "u2", endpoint: "https://example.invalid" }), realmDomain: "www.codebuddy.ai", usageHost: "https://www.codebuddy.ai" }],
+      },
+      activeId: { cn: "cn:u1", intl: "intl:u2" },
+    })
+    const read = readCache(() => raw)
+    expect(read.accounts.cn[0].endpoint).toBe("https://www.workbuddy.cn")
+    expect(read.accounts.intl[0].endpoint).toBe("https://www.workbuddy.ai")
+    expect(read.accounts.cn[0]).not.toHaveProperty("realmDomain")
+    expect(read.accounts.cn[0]).not.toHaveProperty("usageHost")
+    expect(read.accounts.intl[0]).not.toHaveProperty("usageHost")
+    expect(read.activeId).toEqual({ cn: "cn:u1", intl: "intl:u2" })
+    // Tokens and identity fields are preserved untouched.
+    expect(read.accounts.cn[0].accessToken).toBe("a1")
+    expect(read.accounts.cn[0].refreshToken).toBe("r1")
+    expect(read.accounts.cn[0].enterpriseId).toBe("ent-1")
   })
 
   it("filters malformed account entries from the cache", () => {

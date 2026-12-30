@@ -10,9 +10,7 @@ import {
 
 const auth = (over: Partial<SiteAuth> = {}): SiteAuth => ({
   id: "cn:u1", accessToken: "jwt", refreshToken: "r1",
-  expiresAt: 0, refreshExpiresAt: 0, uid: "u1", enterpriseId: null,
-  realmDomain: "copilot.tencent.com", endpoint: "https://copilot.tencent.com",
-  usageHost: "https://www.codebuddy.cn", ...over,
+  expiresAt: 0, refreshExpiresAt: 0, uid: "u1", enterpriseId: null, endpoint: "https://copilot.tencent.com", ...over,
 })
 
 const json = (body: unknown, status = 200) =>

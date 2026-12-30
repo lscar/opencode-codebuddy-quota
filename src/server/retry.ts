@@ -8,8 +8,8 @@
  * generating (and billing) that completion. This tiny double-billing risk was
  * explicitly accepted (plan A).
  */
-export const RETRY_MAX_ATTEMPTS = 3
-export const RETRY_BASE_DELAY_MS = 200
+export const RETRY_MAX_ATTEMPTS = 4
+export const RETRY_BASE_DELAY_MS = 1000
 
 const TRANSIENT_PATTERN =
   /ECONNRESET|socket hang up|UND_ERR_SOCKET|EPIPE|ETIMEDOUT|ECONNREFUSED|(?:upstream|catalog)? HTTP 50[234]/i
@@ -30,7 +30,7 @@ export interface RetryOptions {
   sleep?: (ms: number) => Promise<void>
 }
 
-/** Up to 3 attempts (1 initial + 2 retries), 200ms then 400ms backoff. */
+/** Up to 4 attempts (1 initial + 3 retries), 1s, 2s then 4s backoff. */
 export async function withRetry<T>(fn: () => Promise<T>, opts: RetryOptions = {}): Promise<T> {
   const sleep = opts.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)))
   for (let attempt = 1; ; attempt++) {

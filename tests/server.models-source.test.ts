@@ -9,11 +9,7 @@ import type { Site } from "../src/shared"
 const auth = (site: Site): SiteAuth => ({
   id: `${site}:u1`, accessToken: "a", refreshToken: "r",
   expiresAt: Date.now() + 3_600_000, refreshExpiresAt: Date.now() + 86_400_000,
-  uid: "u1", enterpriseId: null,
-  realmDomain: site === "cn" ? "www.codebuddy.cn" : "www.codebuddy.ai",
-  endpoint: site === "cn" ? "https://copilot.tencent.com" : "https://www.codebuddy.ai",
-  usageHost: site === "cn" ? "www.codebuddy.cn" : "www.codebuddy.ai",
-})
+  uid: "u1", enterpriseId: null,  endpoint: site === "cn" ? "https://copilot.tencent.com" : "https://www.codebuddy.ai",})
 
 const catalog: readonly CatalogModel[] = [{ id: "hy4std", name: "Hy4", credits: null, imageInput: false, efforts: [], defaultEffort: null }]
 const imported: readonly ImportedModel[] = [{

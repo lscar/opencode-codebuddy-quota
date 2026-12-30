@@ -1,7 +1,7 @@
 id = "codebuddy-quota"
-name = "CodeBuddy Quota"
-version = "0.2.3"
+name = "WorkBuddy Quota"
+version = "0.2.4"
 contract = "1.22"
-description = "CodeBuddy quota battery in the session header"
+description = "WorkBuddy quota battery in the session header"
 capabilities = ["server-write"]
 

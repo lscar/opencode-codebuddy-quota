@@ -18,11 +18,7 @@ const auth = (): SiteAuth => ({
   expiresAt: Date.now() + 3_600_000,
   refreshExpiresAt: Date.now() + 86_400_000,
   uid: "u1",
-  enterpriseId: null,
-  realmDomain: "www.codebuddy.cn",
-  endpoint: "https://copilot.tencent.com",
-  usageHost: "https://www.codebuddy.cn",
-})
+  enterpriseId: null,  endpoint: "https://copilot.tencent.com",})
 
 const store = () =>
   createTokenStore({

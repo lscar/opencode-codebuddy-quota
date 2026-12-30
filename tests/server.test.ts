@@ -24,10 +24,8 @@ import type { SiteAuth } from "../src/server/login"
 const validAuth = (site: Site): SiteAuth => ({
   id: `${site}:u1`, accessToken: "a", refreshToken: "r",
   expiresAt: Date.now() + 3_600_000, refreshExpiresAt: Date.now() + 86_400_000,
-  uid: "u1", enterpriseId: null, realmDomain: site === "cn" ? "www.codebuddy.cn" : "www.codebuddy.ai",
-  endpoint: site === "cn" ? "https://copilot.tencent.com" : "https://www.codebuddy.ai",
-  usageHost: site === "cn" ? "https://www.codebuddy.cn" : "https://www.codebuddy.ai",
-})
+  uid: "u1", enterpriseId: null,
+  endpoint: site === "cn" ? "https://copilot.tencent.com" : "https://www.codebuddy.ai",})
 
 type FakeStore = TokenStore & {
   _cache: () => TokenCache
@@ -584,7 +582,7 @@ describe("settings RPC handlers", () => {
         deepseek: { name: "DeepSeek", models: { "deepseek-v4": { name: "DeepSeek V4" } } },
       },
       status: "ok",
-      catalogVersion: "v10（2.6.6）",
+      catalogVersion: "v11（2.7.0）",
     }
     const handlers = makeRpcHandlers({ ...baseDeps(), readCatalogStatus: () => result })
     const out = (await (handlers as unknown as { listModelsDev(): Promise<unknown> }).listModelsDev()) as {
@@ -596,8 +594,8 @@ describe("settings RPC handlers", () => {
     }
     expect(out).toEqual({
       catalogStatus: "ok",
-      supportedCatalogVersion: "v10",
-      catalogVersion: "v10（2.6.6）",
+      supportedCatalogVersion: "v11",
+      catalogVersion: "v11（2.7.0）",
       providers: [{ id: "deepseek", name: "DeepSeek", models: [{ id: "deepseek-v4", name: "DeepSeek V4" }] }],
     })
     expect(out).not.toHaveProperty("usedProviders")

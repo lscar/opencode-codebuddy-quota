@@ -20,7 +20,7 @@ function registerSettings(ctx, deps) {
   let accountError = null
   let models = []
   let catalogStatus = "unreadable"
-  let supportedCatalogVersion = "v10"
+  let supportedCatalogVersion = "v11"
   let catalogVersion = null
   let expanded = null
   let openGroups = new Set()
@@ -81,7 +81,7 @@ function registerSettings(ctx, deps) {
   const loadProviders = async () => {
     const state = await modelPicker.load()
     catalogStatus = (state && state.catalogStatus) || "unreadable"
-    supportedCatalogVersion = (state && state.supportedCatalogVersion) || "v10"
+    supportedCatalogVersion = (state && state.supportedCatalogVersion) || "v11"
     catalogVersion = state ? state.catalogVersion : null
     deps.repaint()
   }
@@ -510,7 +510,7 @@ function registerSettings(ctx, deps) {
 
   ctx.AddSettingsPage({
     id: "codebuddy-quota",
-    title: "CodeBuddy",
+    title: "WorkBuddy",
     description: "额度刷新、签到、账号与模型映射",
     icon: "settings-gear",
     render: (viewObj) => viewObj.Memo("settings-page", versionKey(), () => ui.col(

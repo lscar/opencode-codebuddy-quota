@@ -445,7 +445,7 @@ function registerDialog(ctx, deps) {
     if (notLoggedIn) {
       out.push(noticeCard(
         `${H.siteLabel(s)}未登录或认证已过期`,
-        "打开浏览器授权，插件自行轮询获取凭据；无需安装 CodeBuddy CLI。",
+        "打开浏览器授权，插件自行轮询获取凭据；无需安装 WorkBuddy CLI。",
         loggingSite === s ? "登录中…" : `登录${H.siteLabel(s)}`,
         () => { void login(s) },
       ))
@@ -636,7 +636,7 @@ function registerDialog(ctx, deps) {
 
   ctx.AddDialog({
     id: "quota",
-    title: "CodeBuddy 额度",
+    title: "WorkBuddy 额度",
     size: "normal",
     onDismiss: () => {
       actionError = null
@@ -646,7 +646,7 @@ function registerDialog(ctx, deps) {
       return viewObj.Memo("quota-dialog", versionFor(nowMs), () => ui.col(
         { key: "quota-dialog-root", w: "full", pad: 16, gap: 0 },
         [
-          ui.dialogHeader({ key: "header", title: `CodeBuddy 额度 · ${H.siteLabel(site())}`, closeLabel: "关闭" }),
+          ui.dialogHeader({ key: "header", title: `WorkBuddy 额度 · ${H.siteLabel(site())}`, closeLabel: "关闭" }),
           buildBody(nowMs),
           ui.row({ key: "footer", w: "full", justify: "end", mt: 12 }, [
             ui.button({

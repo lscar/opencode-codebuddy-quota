@@ -10,11 +10,7 @@ const auth = (over: Partial<SiteAuth> = {}): SiteAuth => ({
   expiresAt: Date.now() + 3_600_000,
   refreshExpiresAt: Date.now() + 86_400_000,
   uid: "u1",
-  enterpriseId: "ent-1",
-  realmDomain: "www.codebuddy.cn",
-  endpoint: "https://copilot.tencent.com",
-  usageHost: "https://www.codebuddy.cn",
-  ...over,
+  enterpriseId: "ent-1",  endpoint: "https://copilot.tencent.com",  ...over,
 })
 
 const empty = (): TokenCache => ({
@@ -25,7 +21,7 @@ const empty = (): TokenCache => ({
 describe("availableSites", () => {
   it("returns both sites when both have accounts", () => {
     let c = archive(empty(), auth())
-    c = archive(c, auth({ id: "intl:u2", uid: "u2", endpoint: "https://www.codebuddy.ai", usageHost: "https://www.codebuddy.ai", enterpriseId: null, realmDomain: "www.codebuddy.ai" }))
+    c = archive(c, auth({ id: "intl:u2", uid: "u2", endpoint: "https://www.codebuddy.ai", enterpriseId: null}))
     expect(availableSites(c)).toEqual(["cn", "intl"])
   })
   it("returns only cn when only cn has an account", () => {

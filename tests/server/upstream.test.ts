@@ -4,9 +4,7 @@ import { fetchUpstream } from "../../src/server/upstream"
 
 const auth: SiteAuth = {
   id: "cn:u1", accessToken: "jwt-cn", refreshToken: "r1",
-  expiresAt: 0, refreshExpiresAt: 0, uid: "u1", enterpriseId: "ent-1",
-  realmDomain: "www.codebuddy.cn", endpoint: "https://copilot.tencent.com",
-  usageHost: "https://www.codebuddy.cn",
+  expiresAt: 0, refreshExpiresAt: 0, uid: "u1", enterpriseId: "ent-1", endpoint: "https://copilot.tencent.com",
 }
 
 const ok = (data: Record<string, unknown>) => (async () =>
@@ -22,7 +20,7 @@ const usage = (over: Record<string, unknown> = {}) => ({
 })
 
 describe("fetchUpstream", () => {
-  it("POSTs to the site's usage host with JWT headers and endpoint-host x-domain", async () => {
+  it("POSTs to the site endpoint with JWT headers and matching x-domain", async () => {
     let url = ""
     let headers: Record<string, string> = {}
     const fetchImpl = (async (u: string | URL | Request, init?: RequestInit) => {
@@ -31,7 +29,7 @@ describe("fetchUpstream", () => {
       return new Response(JSON.stringify({ code: 0, data: usage() }), { status: 200 })
     }) as unknown as typeof fetch
     const r = await fetchUpstream({ auth, fetchImpl })
-    expect(url).toBe("https://www.codebuddy.cn/v2/billing/meter/get-enterprise-user-usage")
+    expect(url).toBe("https://copilot.tencent.com/v2/billing/meter/get-enterprise-user-usage")
     expect(headers["x-domain"]).toBe("copilot.tencent.com")
     expect(headers["authorization"]).toBe("Bearer jwt-cn")
     expect(r.resetAt).toBe("2026-11-28 00:00:00")
@@ -55,7 +53,7 @@ describe("fetchUpstream", () => {
       url = String(u)
       return new Response(JSON.stringify({ code: 0, data: usage() }), { status: 200 })
     }) as unknown as typeof fetch
-    await fetchUpstream({ auth: { ...auth, endpoint: "https://www.codebuddy.ai", usageHost: "https://www.codebuddy.ai" }, fetchImpl })
+    await fetchUpstream({ auth: { ...auth, endpoint: "https://www.codebuddy.ai"}, fetchImpl })
     expect(url).toBe("https://www.codebuddy.ai/v2/billing/meter/get-enterprise-user-usage")
   })
 
@@ -95,7 +93,7 @@ describe("fetchUpstream", () => {
 describe("personal account quota (get-user-resource)", () => {
   const personal: SiteAuth = {
     ...auth, enterpriseId: null,
-    endpoint: "https://www.codebuddy.ai", usageHost: "https://www.codebuddy.ai",
+    endpoint: "https://www.codebuddy.ai",
   }
 
   it("recovers from a socket reset on the personal resource endpoint", async () => {

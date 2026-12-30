@@ -3,7 +3,7 @@ import { dirname, join } from "node:path"
 import type { Site } from "../shared"
 import { configPath, readQuotaFile, removeLegacyFile, updateQuotaSection } from "./config"
 import { refreshHeaders } from "./headers"
-import type { SiteAuth } from "./login"
+import { SITE_ENDPOINTS, type SiteAuth } from "./login"
 
 /**
  * Two-site cache. `accounts`/`activeId` reserve room for future multi-account.
@@ -82,12 +82,28 @@ const isSiteAuth = (v: unknown): v is SiteAuth => {
     typeof a.refreshExpiresAt === "number" &&
     typeof a.uid === "string" &&
     typeof a.endpoint === "string" &&
-    typeof a.usageHost === "string" &&
     (a.enterpriseId === null || typeof a.enterpriseId === "string")
   )
 }
 const filterAuths = (v: unknown): SiteAuth[] =>
   Array.isArray(v) ? (v as unknown[]).filter(isSiteAuth) : []
+
+/** Route cached accounts through the current built-in endpoints without touching their tokens. */
+function withSiteRouting(accounts: SiteAuth[], site: Site): SiteAuth[] {
+  const endpoint = SITE_ENDPOINTS[site]
+  // Build a fresh row instead of spreading: legacy cache rows carry removed
+  // realmDomain/usageHost keys that must not survive into a future write.
+  return accounts.map((a) => ({
+    id: a.id,
+    accessToken: a.accessToken,
+    refreshToken: a.refreshToken,
+    expiresAt: a.expiresAt,
+    refreshExpiresAt: a.refreshExpiresAt,
+    uid: a.uid,
+    enterpriseId: a.enterpriseId,
+    endpoint,
+  }))
+}
 
 /** Parse the `auth` section (or an old standalone cache document). */
 function parseCache(parsed: Record<string, unknown>): TokenCache {
@@ -102,15 +118,17 @@ function parseCache(parsed: Record<string, unknown>): TokenCache {
       return id && accounts.some((a) => a.id === id) ? id : (accounts[0]?.id ?? null)
     }
     return {
-      accounts: { cn, intl },
+      accounts: { cn: withSiteRouting(cn, "cn"), intl: withSiteRouting(intl, "intl") },
       activeId: { cn: pick(active.cn, cn), intl: pick(active.intl, intl) },
       aliases: readAliases(parsed.aliases),
     }
   }
 
   // Old format: { cn: SiteAuth|null, intl: SiteAuth|null }
-  const cn = isSiteAuth(parsed.cn) ? parsed.cn : null
-  const intl = isSiteAuth(parsed.intl) ? parsed.intl : null
+  const rawCn = isSiteAuth(parsed.cn) ? parsed.cn : null
+  const rawIntl = isSiteAuth(parsed.intl) ? parsed.intl : null
+  const cn = rawCn ? withSiteRouting([rawCn], "cn")[0] : null
+  const intl = rawIntl ? withSiteRouting([rawIntl], "intl")[0] : null
   const accounts: Record<Site, SiteAuth[]> = {
     cn: cn ? [cn] : [],
     intl: intl ? [intl] : [],

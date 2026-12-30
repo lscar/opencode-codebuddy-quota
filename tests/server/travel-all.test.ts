@@ -15,7 +15,7 @@ const DATE = "2026-12-21"
 
 const mkAuth = (id: string, over: Partial<SiteAuth> = {}): SiteAuth => ({
   id, accessToken: "tok", refreshToken: "r", expiresAt: 0, refreshExpiresAt: 0,
-  uid: id, enterpriseId: null, realmDomain: "", endpoint: "https://x", usageHost: "https://x",
+  uid: id, enterpriseId: null, endpoint: "https://x",
   ...over,
 })
 

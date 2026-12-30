@@ -37,7 +37,6 @@ async function fetchUserResource(
   opts: FetchUpstreamOptions,
 ): Promise<UpstreamReading> {
   const doFetch = opts.fetchImpl ?? fetch
-  // Resource endpoint is on the intl endpoint host for personal accounts.
   const url = `${auth.endpoint}/v2/billing/meter/get-user-resource`
   const response = await withRetry(async () => {
     const res = await doFetch(url, {
@@ -110,15 +109,14 @@ async function fetchUserResource(
 /**
  * Fetch the site's cycle usage with its JWT. Enterprise accounts (with an
  * enterpriseId claim) use get-enterprise-user-usage; personal accounts fall
- * back to get-user-resource. For the enterprise endpoint the host is
- * `usageHost`, while `x-domain` stays the endpoint host from `apiHeaders`
- * (never the realm domain — that triggers 12403).
+ * back to get-user-resource. Both use `auth.endpoint`, so the request host
+ * always matches `x-domain` from `apiHeaders` (a mismatch triggers 12403).
  */
 export async function fetchUpstream(opts: FetchUpstreamOptions): Promise<UpstreamReading> {
   if (!opts.auth.enterpriseId) return fetchUserResource(opts.auth, opts)
 
   const doFetch = opts.fetchImpl ?? fetch
-  const url = `${opts.auth.usageHost}/v2/billing/meter/get-enterprise-user-usage`
+  const url = `${opts.auth.endpoint}/v2/billing/meter/get-enterprise-user-usage`
   const response = await withRetry(async () => {
     const res = await doFetch(url, {
       method: "POST",

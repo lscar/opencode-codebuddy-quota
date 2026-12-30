@@ -30,13 +30,9 @@ export interface CheckinCallOptions {
   fetchImpl?: typeof fetch
 }
 
-/**
- * Enterprise accounts bill through the web host, personal accounts through the
- * gateway endpoint they authenticate against. Only the CN site differs between
- * the two; the intl site serves both from www.codebuddy.ai.
- */
+/** Billing meter and activity endpoints share the site's single gateway host. */
 export function billingBase(auth: SiteAuth): string {
-  return auth.enterpriseId ? auth.usageHost : auth.endpoint
+  return auth.endpoint
 }
 
 interface Envelope {

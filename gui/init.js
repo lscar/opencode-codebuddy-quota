@@ -116,8 +116,8 @@ module.exports = plugin.defineWindow((ctx) => {
     const pctNum = pct === null ? 0 : clampPct(pct)
     const label = q.site === "intl" ? "国际站" : "国内站"
     const title = pct === null
-      ? `CodeBuddy 额度 · ${label}：暂不可用（点击查看/登录）`
-      : `CodeBuddy 额度 · ${label}：剩余 ${pct.toFixed(2)}%`
+      ? `WorkBuddy 额度 · ${label}：暂不可用（点击查看/登录）`
+      : `WorkBuddy 额度 · ${label}：剩余 ${pct.toFixed(2)}%`
     return ui.row(
       { key: "quota.battery", gap: 0, align: "center", justify: "end", w: "full", help: title },
       [

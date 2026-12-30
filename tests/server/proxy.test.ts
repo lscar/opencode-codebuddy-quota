@@ -11,11 +11,7 @@ const auth = (): SiteAuth => ({
   expiresAt: Date.now() + 3_600_000,
   refreshExpiresAt: Date.now() + 86_400_000,
   uid: "u1",
-  enterpriseId: "ent-1",
-  realmDomain: "www.codebuddy.cn",
-  endpoint: "https://copilot.tencent.com",
-  usageHost: "https://www.codebuddy.cn",
-})
+  enterpriseId: "ent-1",  endpoint: "https://copilot.tencent.com",})
 
 describe("routeSite", () => {
   it("maps cn/intl prefixes and rejects others", () => {
@@ -27,8 +23,8 @@ describe("routeSite", () => {
 
 describe("upstreamUrl", () => {
   it("appends the path after /v2 to the endpoint", () => {
-    expect(upstreamUrl("cn", "chat/completions")).toBe("https://copilot.tencent.com/v2/chat/completions")
-    expect(upstreamUrl("intl", "chat/completions")).toBe("https://www.codebuddy.ai/v2/chat/completions")
+    expect(upstreamUrl("cn", "chat/completions")).toBe("https://www.workbuddy.cn/v2/chat/completions")
+    expect(upstreamUrl("intl", "chat/completions")).toBe("https://www.workbuddy.ai/v2/chat/completions")
   })
 })
 
@@ -61,8 +57,8 @@ describe("handleRequest", () => {
   const storeWith = (site: "cn" | "intl" = "cn") => {
     const cn = auth()
     const intlAuth: SiteAuth = {
-      ...cn, id: "intl:u1", enterpriseId: null, realmDomain: "www.codebuddy.ai",
-      endpoint: "https://www.codebuddy.ai", usageHost: "https://www.codebuddy.ai",
+      ...cn, id: "intl:u1", enterpriseId: null,
+      endpoint: "https://www.codebuddy.ai",
     }
     const store = createTokenStore({
       load: () => ({
@@ -156,8 +152,8 @@ describe("handleRequest", () => {
     const intlAuth = (): SiteAuth => ({
       id: "intl:u1", accessToken: "jwt-intl", refreshToken: "r1",
       expiresAt: Date.now() + 3_600_000, refreshExpiresAt: Date.now() + 86_400_000,
-      uid: "u1", enterpriseId: null, realmDomain: "www.codebuddy.ai",
-      endpoint: "https://www.codebuddy.ai", usageHost: "https://www.codebuddy.ai",
+      uid: "u1", enterpriseId: null,
+      endpoint: "https://www.codebuddy.ai",
     })
     const store = createTokenStore({
       load: () => ({ accounts: { cn: [], intl: [intlAuth()] }, activeId: { cn: null, intl: "intl:u1" } }),
@@ -826,7 +822,7 @@ describe("handleRequest", () => {
     expect(res.chunks.join("")).toBe("data: [DONE]\n\n")
   })
 
-  it("returns 502 after 3 failed attempts without retrying a client abort", async () => {
+  it("returns 502 after 4 failed attempts without retrying a client abort", async () => {
     let attempts = 0
     const fetchImpl = (async () => {
       attempts++
@@ -837,7 +833,7 @@ describe("handleRequest", () => {
       store: storeWith(), fetchImpl, sleep: () => Promise.resolve(),
       readBody: async () => JSON.stringify({ model: "m", messages: [] }),
     })
-    expect(attempts).toBe(3)
+    expect(attempts).toBe(4)
     expect(res.statusCode).toBe(502)
     expect(res.chunks.join("")).toBe("")
   })

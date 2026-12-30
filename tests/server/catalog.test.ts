@@ -1,5 +1,6 @@
 import { describe, expect, it } from "bun:test"
 import { fetchCatalog, parseModelConfig, shortCredits } from "../../src/server/catalog"
+import { USER_AGENT } from "../../src/server/headers"
 import type { SiteAuth } from "../../src/server/login"
 
 const body = (over: Record<string, unknown> = {}) => ({
@@ -22,10 +23,7 @@ const body = (over: Record<string, unknown> = {}) => ({
 
 const auth: SiteAuth = {
   id: "cn:u1", accessToken: "jwt-cn", refreshToken: "r1",
-  expiresAt: 0, refreshExpiresAt: 0, uid: "u1", enterpriseId: "ent-1",
-  realmDomain: "www.codebuddy.cn", endpoint: "https://copilot.tencent.com",
-  usageHost: "https://www.codebuddy.cn",
-}
+  expiresAt: 0, refreshExpiresAt: 0, uid: "u1", enterpriseId: "ent-1", endpoint: "https://copilot.tencent.com",}
 
 describe("shortCredits", () => {
   it("extracts the numeric factor", () => {
@@ -144,7 +142,7 @@ describe("fetchCatalog", () => {
     expect(url).toBe("https://copilot.tencent.com/v3/config")
     expect(seen["x-domain"]).toBe("copilot.tencent.com")
     expect(seen["authorization"]).toBe("Bearer jwt-cn")
-    expect(seen["user-agent"]).toContain("CLI/")
+    expect(seen["user-agent"]).toBe(USER_AGENT)
     expect(seen["x-api-key"]).toBeUndefined()
     expect(models.map((m) => m.id)).toEqual(["hy4std", "glm-5.3-flash"])
   })
@@ -168,7 +166,8 @@ describe("fetchCatalog", () => {
     await fetchCatalog({ site: "intl", auth: { ...auth, endpoint: "https://www.codebuddy.ai" }, fetchImpl })
     expect(seen["x-ide-type"]).toBe("WorkBuddy")
     expect(seen["x-product"]).toBe("WorkBuddy")
-    expect(seen["user-agent"]).toContain("WorkBuddy/")
+    expect(seen["user-agent"]).toBe(USER_AGENT)
+    expect(seen["user-agent"]).toBe(`CLI/2.192.0 WorkBuddy/2.192.0`)
   })
 
   it("does not send WorkBuddy identity headers for the cn site", async () => {

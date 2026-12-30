@@ -1,5 +1,6 @@
 import { spawn } from "node:child_process"
 import type { Site } from "../shared"
+import { USER_AGENT } from "./headers"
 
 /** Token pair returned by the login/refresh REST endpoints. */
 export interface TokenPair {
@@ -18,15 +19,13 @@ export interface SiteAuth {
   refreshExpiresAt: number
   uid: string
   enterpriseId: string | null
-  realmDomain: string
   endpoint: string
-  usageHost: string
 }
 
-/** Built-in site routing. `realmDomain` from the token only tags ownership. */
-export const SITE_ENDPOINTS: Record<Site, { endpoint: string; usageHost: string }> = {
-  cn: { endpoint: "https://copilot.tencent.com", usageHost: "https://www.codebuddy.cn" },
-  intl: { endpoint: "https://www.codebuddy.ai", usageHost: "https://www.codebuddy.ai" },
+/** Built-in site routing; every upstream request for a site uses its one host. */
+export const SITE_ENDPOINTS: Record<Site, string> = {
+  cn: "https://www.workbuddy.cn",
+  intl: "https://www.workbuddy.ai",
 }
 
 const NO_CREDENTIALS_HEADERS: Record<string, string> = {
@@ -37,7 +36,7 @@ const NO_CREDENTIALS_HEADERS: Record<string, string> = {
   "X-No-Tenant-Id": "true",
   "Content-Type": "application/json",
   Accept: "application/json",
-  "User-Agent": "CLI/2.185.0 CodeBuddy/2.185.0",
+  "User-Agent": USER_AGENT,
 }
 
 /** Decode a JWT payload without checking the signature; only trust our own server. */
@@ -55,14 +54,6 @@ export function decodeJwtPayload(jwt: string): Record<string, unknown> {
   }
 }
 
-const hostOf = (url: string): string => {
-  try {
-    return new URL(url).host
-  } catch {
-    return url
-  }
-}
-
 const asString = (v: unknown): string | null =>
   typeof v === "string" && v.length > 0 ? v : null
 
@@ -75,8 +66,6 @@ export function authFromToken(
   const payload = decodeJwtPayload(token.accessToken)
   const uid = asString(payload.sub) ?? ""
   const enterpriseId = asString(payload.enterprise_id)
-  const realmDomain = hostOf(asString(payload.iss) ?? "")
-  const route = SITE_ENDPOINTS[site]
   const t = now()
   return {
     id: `${site}:${uid}`,
@@ -86,9 +75,7 @@ export function authFromToken(
     refreshExpiresAt: t + token.refreshExpiresIn * 1000,
     uid,
     enterpriseId,
-    realmDomain,
-    endpoint: route.endpoint,
-    usageHost: route.usageHost,
+    endpoint: SITE_ENDPOINTS[site],
   }
 }
 
@@ -108,7 +95,7 @@ export async function getAuthState(
   deps: GetAuthStateDeps = {},
 ): Promise<AuthState> {
   const doFetch = deps.fetchImpl ?? fetch
-  const url = `${SITE_ENDPOINTS[site].endpoint}/v2/plugin/auth/state?platform=CLI`
+  const url = `${SITE_ENDPOINTS[site]}/v2/plugin/auth/state?platform=CLI`
   const retries = deps.retries ?? 2
   let lastErr: unknown
   for (let attempt = 0; attempt <= retries; attempt++) {
@@ -181,7 +168,7 @@ export async function pollToken(
   const sleep = deps.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)))
   const timeoutMs = deps.timeoutMs ?? 5 * 60_000
   const intervalMs = deps.intervalMs ?? 1000
-  const url = `${SITE_ENDPOINTS[site].endpoint}/v2/plugin/auth/token?state=${encodeURIComponent(state)}`
+  const url = `${SITE_ENDPOINTS[site]}/v2/plugin/auth/token?state=${encodeURIComponent(state)}`
   const deadline = now() + timeoutMs
 
   for (;;) {

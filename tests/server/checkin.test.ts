@@ -4,17 +4,15 @@ import type { SiteAuth } from "../../src/server/login"
 
 const auth = (over: Partial<SiteAuth> = {}): SiteAuth => ({
   id: "cn:u1", accessToken: "jwt", refreshToken: "r1",
-  expiresAt: 0, refreshExpiresAt: 0, uid: "u1", enterpriseId: "ent-1",
-  realmDomain: "www.codebuddy.cn", endpoint: "https://copilot.tencent.com",
-  usageHost: "https://www.codebuddy.cn", ...over,
+  expiresAt: 0, refreshExpiresAt: 0, uid: "u1", enterpriseId: "ent-1", endpoint: "https://copilot.tencent.com", ...over,
 })
 
 const json = (body: unknown, status = 200) =>
   (async () => new Response(JSON.stringify(body), { status })) as unknown as typeof fetch
 
 describe("billingBase", () => {
-  it("uses the usage host for enterprise accounts and the endpoint otherwise", () => {
-    expect(billingBase(auth())).toBe("https://www.codebuddy.cn")
+  it("uses the account's single endpoint for both enterprise and personal accounts", () => {
+    expect(billingBase(auth())).toBe("https://copilot.tencent.com")
     expect(billingBase(auth({ enterpriseId: null }))).toBe("https://copilot.tencent.com")
   })
 })
@@ -29,7 +27,7 @@ describe("fetchCheckinStatus", () => {
       return new Response(JSON.stringify({ code: 0, data: { active: true, today_checked_in: false } }), { status: 200 })
     }) as unknown as typeof fetch
     const r = await fetchCheckinStatus({ auth: auth(), fetchImpl })
-    expect(url).toBe("https://www.codebuddy.cn/v2/billing/meter/checkin-activity-status")
+    expect(url).toBe("https://copilot.tencent.com/v2/billing/meter/checkin-activity-status")
     expect(headers["authorization"]).toBe("Bearer jwt")
     expect(headers["x-domain"]).toBe("copilot.tencent.com")
     expect(headers["x-user-id"]).toBe("u1")

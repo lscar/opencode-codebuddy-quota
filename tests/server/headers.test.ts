@@ -1,6 +1,6 @@
 import { describe, expect, it } from "bun:test"
 import type { SiteAuth } from "../../src/server/login"
-import { apiHeaders, channelHeaders, CLI_VERSION, refreshHeaders } from "../../src/server/headers"
+import { apiHeaders, channelHeaders, CLI_VERSION, refreshHeaders, USER_AGENT } from "../../src/server/headers"
 
 const base: SiteAuth = {
   id: "cn:uid-1",
@@ -9,19 +9,12 @@ const base: SiteAuth = {
   expiresAt: 0,
   refreshExpiresAt: 0,
   uid: "uid-1",
-  enterpriseId: "ent-1",
-  realmDomain: "www.codebuddy.cn",
-  endpoint: "https://copilot.tencent.com",
-  usageHost: "https://www.codebuddy.cn",
-}
+  enterpriseId: "ent-1",  endpoint: "https://copilot.tencent.com",}
 
 const intl: SiteAuth = {
   ...base,
   id: "intl:uid-2",
-  endpoint: "https://www.codebuddy.ai",
-  usageHost: "https://www.codebuddy.ai",
-  realmDomain: "www.codebuddy.ai",
-  enterpriseId: null,
+  endpoint: "https://www.codebuddy.ai",  enterpriseId: null,
 }
 
 describe("apiHeaders", () => {
@@ -37,7 +30,12 @@ describe("apiHeaders", () => {
     expect(h["authorization"]).toBe("Bearer jwt-cn")
     expect(h["x-user-id"]).toBe("uid-1")
     expect(h["x-product"]).toBe("SaaS")
-    expect(h["user-agent"]).toBe(`CLI/${CLI_VERSION} CodeBuddy/${CLI_VERSION}`)
+    expect(h["user-agent"]).toBe(`CLI/${CLI_VERSION} WorkBuddy/${CLI_VERSION}`)
+    expect(h["user-agent"]).toBe(USER_AGENT)
+  })
+
+  it("pins CLI_VERSION to the current official CLI release", () => {
+    expect(CLI_VERSION).toBe("2.192.0")
   })
 
   it("omits enterprise id for an intl personal account", () => {
@@ -75,6 +73,7 @@ describe("refreshHeaders", () => {
     expect(h["x-enterprise-id"]).toBe("ent-1")
     expect(h["Content-Type"]).toBe("application/json")
     expect(h["authorization"]).toBeUndefined()
+    expect(h["user-agent"]).toBe(USER_AGENT)
   })
 
   it("omits enterprise id for intl", () => {

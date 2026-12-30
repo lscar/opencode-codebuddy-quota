@@ -6,10 +6,7 @@ import type { Site } from "../../src/shared"
 
 const auth: SiteAuth = {
   id: "cn:u1", accessToken: "jwt", refreshToken: "r1",
-  expiresAt: 0, refreshExpiresAt: 0, uid: "u1", enterpriseId: null,
-  realmDomain: "www.codebuddy.cn", endpoint: "https://copilot.tencent.com",
-  usageHost: "https://www.codebuddy.cn",
-}
+  expiresAt: 0, refreshExpiresAt: 0, uid: "u1", enterpriseId: null, endpoint: "https://copilot.tencent.com",}
 
 const status = (over: Partial<CheckinStatus> = {}): CheckinStatus => ({
   active: true, checkedInToday: false, credit: null, ...over,

@@ -1,8 +1,14 @@
 import { randomBytes } from "node:crypto"
 import type { SiteAuth } from "./login"
 
-export const CLI_VERSION = "2.185.0"
-export const USER_AGENT = `CLI/${CLI_VERSION} CodeBuddy/${CLI_VERSION}`
+/** Official CLI release (`@tencent-ai/codebuddy-code`) we identify as. */
+export const CLI_VERSION = "2.192.0"
+/**
+ * Must keep the `CLI/<ver> <Brand>/<ver>` shape or `/v3/config` omits the cli
+ * allowlist. The `WorkBuddy/` second token also selects WorkBuddy's model
+ * allowlist (and returns the same intl modelTiers/modelPromotions as the IDE).
+ */
+export const USER_AGENT = `CLI/${CLI_VERSION} WorkBuddy/${CLI_VERSION}`
 
 const hostOf = (endpoint: string): string => {
   try {

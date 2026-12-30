@@ -45,8 +45,12 @@ export function routeSite(url: string): Site | null {
   return null
 }
 
-export function upstreamUrl(site: Site, pathAfterV2: string): string {
-  return `${SITE_ENDPOINTS[site].endpoint}/v2/${pathAfterV2}`
+export function upstreamUrl(
+  site: Site,
+  pathAfterV2: string,
+  endpoint: string = SITE_ENDPOINTS[site],
+): string {
+  return `${endpoint}/v2/${pathAfterV2}`
 }
 
 /**
@@ -262,7 +266,9 @@ export async function handleRequest(
     return
   }
   const auth = await deps.store.ensureFresh(site)
-  const url = upstreamUrl(site, pathAfterV2)
+  // Use auth.endpoint so the request URL and apiHeaders' x-domain never diverge
+  // (a mismatched x-domain is rejected upstream with 12403).
+  const url = upstreamUrl(site, pathAfterV2, auth.endpoint)
   // A plain OpenAI client omits `stream` (or sends false) and expects one JSON
   // object. Only an explicit `stream: false` triggers aggregation; a missing
   // field stays on the existing streaming path. A malformed body is streaming.

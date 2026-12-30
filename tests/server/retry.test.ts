@@ -47,7 +47,7 @@ describe("isTransientError", () => {
 })
 
 describe("withRetry", () => {
-  it("succeeds on the second attempt after a transient failure with 200ms backoff", async () => {
+  it("succeeds on the second attempt after a transient failure with 1s backoff", async () => {
     reset()
     let attempts = 0
     const result = await withRetry(
@@ -63,7 +63,7 @@ describe("withRetry", () => {
     expect(delays).toEqual([RETRY_BASE_DELAY_MS])
   })
 
-  it("makes exactly 3 attempts with 200ms then 400ms backoff, then propagates the last error", async () => {
+  it("makes exactly 4 attempts with 1s, 2s, 4s backoff, then propagates the last error", async () => {
     reset()
     let attempts = 0
     const error = await withRetry(
@@ -73,12 +73,14 @@ describe("withRetry", () => {
       },
       { sleep: recordSleep },
     ).catch((e: unknown) => e)
+    expect(RETRY_MAX_ATTEMPTS).toBe(4)
+    expect(RETRY_BASE_DELAY_MS).toBe(1000)
     expect(attempts).toBe(RETRY_MAX_ATTEMPTS)
-    expect(delays).toEqual([200, 400])
-    expect((error as Error).message).toBe("upstream HTTP 504")
+    expect(delays).toEqual([1000, 2000, 4000])
+    expect((error as Error).message).toBe("upstream HTTP 505")
   })
 
-  it("retries at most twice after a socket reset", async () => {
+  it("retries at most three times after a socket reset", async () => {
     reset()
     let attempts = 0
     await withRetry(
@@ -88,8 +90,8 @@ describe("withRetry", () => {
       },
       { sleep: recordSleep },
     ).catch(() => {})
-    expect(attempts).toBe(3)
-    expect(delays).toEqual([200, 400])
+    expect(attempts).toBe(4)
+    expect(delays).toEqual([1000, 2000, 4000])
   })
 
   it("does not retry a non-transient error", async () => {

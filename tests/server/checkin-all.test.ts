@@ -9,7 +9,7 @@ const DATE = "2026-12-17"
 
 const mkAuth = (id: string, token = "tok"): SiteAuth => ({
   id, accessToken: token, refreshToken: "r", expiresAt: 0, refreshExpiresAt: 0,
-  uid: id, enterpriseId: null, realmDomain: "", endpoint: "https://x", usageHost: "https://x",
+  uid: id, enterpriseId: null, endpoint: "https://x",
 })
 
 interface HarnessOpts {

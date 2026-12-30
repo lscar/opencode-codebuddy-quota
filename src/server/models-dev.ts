@@ -7,7 +7,7 @@ import type { ModelsDevCatalog, ModelsDevEntry } from "./pricing"
 /**
  * Reads the models.dev catalog OpenCode keeps in its own database.
  *
- * OpenCode stores it under `models-dev:v10:catalog` as a JSON object whose
+ * OpenCode stores it under `models-dev:v11:catalog` as a JSON object whose
  * `base` field is gzip+base64 of an array of providers. Everything here is
  * best-effort: a missing database, a schema change, or a locked file must
  * degrade to "no prices" rather than break the plugin. The version and status
@@ -15,7 +15,7 @@ import type { ModelsDevCatalog, ModelsDevEntry } from "./pricing"
  * ships a catalog shape this plugin cannot read.
  */
 
-export const SUPPORTED_CATALOG_VERSION = "v10"
+export const SUPPORTED_CATALOG_VERSION = "v11"
 
 const CATALOG_KEY = `models-dev:${SUPPORTED_CATALOG_VERSION}:catalog`
 const DB_FILE = "opencode.db"
@@ -45,7 +45,7 @@ export function storageDir(
   return join(home, ".local", "share", "opencode")
 }
 
-/** The outer `version` field (e.g. `2.6.6`) — a data version, not the schema version. */
+/** The outer `version` field (e.g. `2.7.0`) — a data version, not the schema version. */
 export function catalogVersionOf(value: string): string | null {
   try {
     const outer = JSON.parse(value) as { version?: unknown }
@@ -61,7 +61,7 @@ function versionOfKey(key: string): number | null {
   return m ? Number(m[1]) : null
 }
 
-/** Map one v10 cost entry onto the shape `pricing.ts` already consumes. */
+/** Map one v11 cost entry onto the shape `pricing.ts` already consumes. */
 function toEntry(model: {
   name?: unknown
   modelID?: unknown

@@ -12,20 +12,6 @@ import { apiHeaders } from "./headers"
 import type { SiteAuth } from "./login"
 import { anySignal, timeoutSignal } from "./signal"
 
-export const CONFIG_URL = "https://copilot.tencent.com/v3/config"
-
-/**
- * The client identity the endpoint keys on. `CLI/` must appear in the
- * User-Agent or the server answers HTTP 200 with a well-formed body that
- * simply omits `data.models` — an empty catalog that looks like success.
- * `CodeBuddy/<version>` must also parse, or the request is rejected outright.
- */
-export const CLIENT_NAME = "deepseekharness"
-export const CLI_UA_MARKER = "CLI/unknown"
-export const CODEBUDDY_CLI_VERSION = "2.137.1"
-export const REQUEST_USER_AGENT = `${CLIENT_NAME} ${CLI_UA_MARKER} CodeBuddy/${CODEBUDDY_CLI_VERSION}`
-export const PRODUCT_HEADER = "SaaS"
-
 const DEFAULT_TIMEOUT_MS = 15_000
 
 export interface CatalogModel {
@@ -235,13 +221,11 @@ export async function fetchCatalog(deps: FetchCatalogDeps): Promise<readonly Cat
   const url = `${deps.auth.endpoint}/v3/config`
 
   const headers = apiHeaders(deps.auth, { accept: "application/json" })
-  // The international gateway serves WorkBuddy's catalogue (with tier/promo
-  // metadata) only when the caller identifies as the WorkBuddy IDE. Without
-  // these headers it returns the narrower CLI catalogue with no Pro-only info.
+  // The international gateway serves WorkBuddy's model tiers/promotions when
+  // the caller identifies as WorkBuddy (our CLI/<ver> WorkBuddy/<ver> UA is enough).
   if (deps.site === "intl") {
     headers["x-ide-type"] = "WorkBuddy"
     headers["x-product"] = "WorkBuddy"
-    headers["user-agent"] = "WorkBuddy/5.11.4"
   }
   const response = await fetchImpl(url, {
     method: "GET",

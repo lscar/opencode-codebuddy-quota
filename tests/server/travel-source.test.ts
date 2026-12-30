@@ -12,11 +12,7 @@ const auth = (id = "cn:u1"): SiteAuth => ({
   expiresAt: 0,
   refreshExpiresAt: 0,
   uid: id.split(":")[1] ?? "u1",
-  enterpriseId: null,
-  realmDomain: "www.codebuddy.cn",
-  endpoint: "https://copilot.tencent.com",
-  usageHost: "https://www.codebuddy.cn",
-})
+  enterpriseId: null,  endpoint: "https://copilot.tencent.com",})
 
 const buddy = (over: Partial<BuddyInfoResult> = {}): BuddyInfoResult => ({
   hasBuddy: true,

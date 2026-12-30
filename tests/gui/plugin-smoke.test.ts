@@ -155,8 +155,8 @@ function defaultRpc(catalogOverride?: AnyRecord, modelsOverride?: AnyRecord[]) {
   const setReadBody = (body: AnyRecord) => { readBody = body }
   const catalog = catalogOverride ?? {
     catalogStatus: "ok",
-    supportedCatalogVersion: "v10",
-    catalogVersion: "v10（2.6.6）",
+    supportedCatalogVersion: "v11",
+    catalogVersion: "v11（2.7.0）",
     providers: [
       { id: "deepseek", name: "DeepSeek", models: [{ id: "deepseek-chat", name: "Chat" }] },
       { id: "openai", name: "OpenAI", models: [{ id: "gpt-5.4", name: "GPT 5.4" }, { id: "gpt-6-sol", name: "GPT 6 Sol" }] },
@@ -238,12 +238,17 @@ describe("gui plugin smoke (CommonJS init/dialog/settings)", () => {
     expect(picker.title).toBe("选择映射")
     const dialog = host.contributions.find((c) => c.kind === "dialog" && c.spec.id === "quota")!.spec
     expect(dialog.id).toBe("quota")
+    expect(dialog.title).toBe("WorkBuddy 额度")
     const settings = host.contributions.find((c) => c.kind === "settingsPage")!.spec
     expect(settings.id).toBe("codebuddy-quota")
-    expect(settings.title).toBe("CodeBuddy")
+    expect(settings.title).toBe("WorkBuddy")
     expect(settings.icon).toBe("settings-gear")
     const slot = host.contributions.find((c) => c.kind === "slot")!.spec
     expect(slot.at).toBe("session.header")
+    const slotTree = slot.render(host.view, {})
+    const slotRow = findNodes(slotTree, (n) => n.props && typeof n.props.help === "string")[0]
+    expect(String(slotRow.props.help)).toContain("WorkBuddy 额度 ·")
+    expect(String(slotRow.props.help)).not.toContain("CodeBuddy")
     await wait()
   })
 
@@ -331,6 +336,7 @@ describe("gui plugin smoke (CommonJS init/dialog/settings)", () => {
     root = dialog.render(host.view, {})
     const texts = findNodes(root, (n) => n.kind === "text").map((n) => String(n.props.content))
     expect(texts.some((t) => t.includes("国际站未登录"))).toBe(true)
+    expect(texts.some((t) => t.includes("无需安装 WorkBuddy CLI"))).toBe(true)
   })
 
   it("deleting a non-active account confirms first, then sends removeAccount", async () => {
@@ -465,8 +471,8 @@ describe("gui plugin smoke (CommonJS init/dialog/settings)", () => {
   it("warns when the loaded catalog version is unsupported", async () => {
     const { rpcImpl } = defaultRpc({
       catalogStatus: "version-mismatch",
-      supportedCatalogVersion: "v10",
-      catalogVersion: "v4（2.6.6）",
+      supportedCatalogVersion: "v11",
+      catalogVersion: "v10（2.6.6）",
       providers: [],
     })
     const host = makeHost(rpcImpl)
@@ -475,7 +481,7 @@ describe("gui plugin smoke (CommonJS init/dialog/settings)", () => {
     const settings = host.contributions.find((c) => c.kind === "settingsPage")!.spec
     const root = settings.render(host.view, {})
     const texts = findNodes(root, (n) => n.kind === "text").map((n) => String(n.props.content ?? ""))
-    const warning = texts.find((t) => t.includes("插件不支持该版本") && t.includes("v10") && t.includes("v4（2.6.6）"))
+    const warning = texts.find((t) => t.includes("插件不支持该版本") && t.includes("v11") && t.includes("v10（2.6.6）"))
     expect(warning).toBeTruthy()
   })
 
@@ -870,6 +876,6 @@ describe("gui dialog travel row and view-account click", () => {
     expect(lastRead).toEqual({ site: "intl" })
     expect(calls.some((c) => c.startsWith("switchAccount:"))).toBe(false)
     const header = findNodes(quotaDialog(host).render(host.view, {}), (n) => n.kind === "dialogHeader")[0]
-    expect(header.props.title).toContain("国际站")
+    expect(header.props.title).toBe("WorkBuddy 额度 · 国际站")
   })
 })
