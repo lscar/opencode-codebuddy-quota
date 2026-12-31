@@ -1,6 +1,8 @@
 import { spawn } from "node:child_process"
-import type { Site } from "../shared"
+import { SITE_ENDPOINTS, type Site } from "../shared"
 import { USER_AGENT } from "./headers"
+
+export { SITE_ENDPOINTS }
 
 /** Token pair returned by the login/refresh REST endpoints. */
 export interface TokenPair {
@@ -19,13 +21,8 @@ export interface SiteAuth {
   refreshExpiresAt: number
   uid: string
   enterpriseId: string | null
-  endpoint: string
-}
-
-/** Built-in site routing; every upstream request for a site uses its one host. */
-export const SITE_ENDPOINTS: Record<Site, string> = {
-  cn: "https://www.workbuddy.cn",
-  intl: "https://www.workbuddy.ai",
+  /** Optional user override; defaults to SITE_ENDPOINTS[site] when absent. */
+  endpoint?: string
 }
 
 const NO_CREDENTIALS_HEADERS: Record<string, string> = {

@@ -17,7 +17,22 @@ const catalog = [
   model("hy3", "Hy3", 0),
 ]
 
-const run = () => buildModels({ catalog, config: DEFAULT_CONFIG, modelsDev: null, log: () => {} })
+/** Explicit fixture for mapping/exclusion semantics; shipped defaults are empty. */
+const CONFIG: QuotaConfig = {
+  ...DEFAULT_CONFIG,
+  models: {
+    "hy4flash-free": { provider: "tencent-tokenhub", model: "hy4-flash" },
+    hy4flash: { provider: "tencent-tokenhub", model: "hy4-flash" },
+    hy4std: { provider: "tencent-tokenhub", model: "hy4" },
+    "glm-5.3-flash": { provider: "zhipuai", model: "glm-5.3-flash" },
+    "deepseek-v4-pro": { provider: "deepseek", model: "deepseek-v4-pro" },
+    "deepseek-v4.1-flash": { provider: "deepseek", model: "deepseek-v4-flash" },
+    "step-5-preview": { provider: "stepfun", model: "step-5-preview" },
+  },
+  excluded_models: ["space-bunny", "hy3", "hy3-x", "auto", "max-model"],
+}
+
+const run = () => buildModels({ catalog, config: CONFIG, modelsDev: null, log: () => {} })
 
 describe("buildModels", () => {
   it("drops excluded models entirely, even when unmapped", () => {
@@ -30,7 +45,7 @@ describe("buildModels", () => {
     const logged: string[] = []
     const built = buildModels({
       catalog: [model("brand-new-model", "Brand New", 0.5), model("glm-5.3-flash", "GLM-5.3-Flash", 0.08)],
-      config: DEFAULT_CONFIG, modelsDev: null, log: (s) => logged.push(s),
+      config: CONFIG, modelsDev: null, log: (s) => logged.push(s),
     })
     expect(built.map((m) => m.id)).toEqual(["brand-new-model", "glm-5.3-flash"])
     const unmapped = built.find((m) => m.id === "brand-new-model")!
@@ -44,7 +59,7 @@ describe("buildModels", () => {
   it("still zero-prices an unmapped model the server marks free", () => {
     const built = buildModels({
       catalog: [model("brand-new-free", "Brand New Free", 0)],
-      config: DEFAULT_CONFIG,
+      config: CONFIG,
       modelsDev: null,
       log: () => {},
     })
@@ -55,7 +70,7 @@ describe("buildModels", () => {
   it("puts the star after the credit suffix when unmapped names collide", () => {
     const built = buildModels({
       catalog: [model("new-a", "Twin", 0.1), model("new-b", "Twin", 0.2)],
-      config: DEFAULT_CONFIG,
+      config: CONFIG,
       modelsDev: null,
       log: () => {},
     })
@@ -66,7 +81,7 @@ describe("buildModels", () => {
     for (const id of ["constructor", "toString", "valueOf", "hasOwnProperty"]) {
       const built = buildModels({
         catalog: [model(id, id, 0.5)],
-        config: DEFAULT_CONFIG,
+        config: CONFIG,
         modelsDev: null,
         log: () => {},
       })
@@ -78,7 +93,7 @@ describe("buildModels", () => {
   it("keeps the bare name when the remaining names do not collide", () => {
     const built = buildModels({
       catalog: [model("hy4flash-free", "Hy4 flash", 0), model("hy4std", "Hy4", 0.29)],
-      config: DEFAULT_CONFIG,
+      config: CONFIG,
       modelsDev: null,
       log: () => {},
     })
@@ -103,7 +118,7 @@ describe("buildModels", () => {
       model("hy4std", "Twin(x0.29)", 0.29),
       model("hy4flash", "Twin(x0.29)", 0.29),
     ]
-    const built = buildModels({ catalog: catalogWithDupes, config: DEFAULT_CONFIG, modelsDev: null, log: () => {} })
+    const built = buildModels({ catalog: catalogWithDupes, config: CONFIG, modelsDev: null, log: () => {} })
     const names = built.map((m) => m.name)
     expect(names).toEqual(["Twin(x0.29)", "Twin(x0.29)"])
     expect(names.some((n) => n.includes(")("))).toBe(false)
@@ -130,13 +145,13 @@ describe("buildModels", () => {
       },
     } satisfies ModelsDevCatalog
     const c = catalog.concat([model("deepseek-v4.1-flash", "DeepSeek-V4.1-Flash", 0.11)])
-    const built = buildModels({ catalog: c, config: DEFAULT_CONFIG, modelsDev: dev, log: () => {} })
+    const built = buildModels({ catalog: c, config: CONFIG, modelsDev: dev, log: () => {} })
     const m = built.find((x) => x.id === "deepseek-v4.1-flash")!
     expect(m.cost).toEqual([{ input: 0.15, output: 0.6, cache: { read: 0.003, write: 0 } }])
   })
 
   it("gives a zero cost to a credits-0 model", () => {
-    const built = buildModels({ catalog, config: DEFAULT_CONFIG, modelsDev: null, log: () => {} })
+    const built = buildModels({ catalog, config: CONFIG, modelsDev: null, log: () => {} })
     expect(built.find((x) => x.id === "hy4flash-free")!.cost).toEqual([
       { input: 0, output: 0, cache: { read: 0, write: 0 } },
     ])
@@ -208,7 +223,7 @@ describe("buildModels", () => {
     const server = { ...model("deepseek-v4-pro", "DeepSeek-V4-Pro", 0.51), efforts: ["high"], defaultEffort: "high" }
     const built = buildModels({
       catalog: [server],
-      config: DEFAULT_CONFIG,
+      config: CONFIG,
       modelsDev: dev,
       log: () => {},
     })
@@ -226,7 +241,7 @@ describe("buildModels", () => {
       },
     } satisfies ModelsDevCatalog
     const server = { ...model("step-5-preview", "Step-5-Preview", 0.33), efforts: ["low", "medium", "high"], defaultEffort: "max" }
-    const built = buildModels({ catalog: [server], config: DEFAULT_CONFIG, modelsDev: dev, log: () => {} })
+    const built = buildModels({ catalog: [server], config: CONFIG, modelsDev: dev, log: () => {} })
     // Last in the vendor table, but not the heaviest: only a real rank lookup finds it.
     expect(built[0].defaultEffort).toBe("medium")
   })
@@ -234,7 +249,7 @@ describe("buildModels", () => {
   it("keeps the server's levels for a model models.dev has no reasoning data for", () => {
     const dev = { xiaomi: { models: { "mimo-v2.6-pro": {} } } } satisfies ModelsDevCatalog
     const server = model("mimo-v2.6-pro", "Xiaomi MiMo", 0.13)
-    const built = buildModels({ catalog: [server], config: DEFAULT_CONFIG, modelsDev: dev, log: () => {} })
+    const built = buildModels({ catalog: [server], config: CONFIG, modelsDev: dev, log: () => {} })
     expect(built[0].efforts).toEqual(["high"])
   })
 
@@ -247,23 +262,23 @@ describe("buildModels", () => {
 describe("unmappedModels", () => {
   it("returns only the ids with no mapping, using the catalog's own name", () => {
     const c = [model("glm-5.3-flash", "GLM-5.3-Flash", 0.08), model("brand-new", "Brand New", 0)]
-    const out = unmappedModels(c, DEFAULT_CONFIG)
+    const out = unmappedModels(c, CONFIG)
     expect(out).toEqual([{ id: "brand-new", name: "Brand New" }])
   })
 
   it("does not mistake Object.prototype keys for mappings", () => {
     const c = [model("constructor", "Ctor", 0)]
-    expect(unmappedModels(c, DEFAULT_CONFIG)).toEqual([{ id: "constructor", name: "Ctor" }])
+    expect(unmappedModels(c, CONFIG)).toEqual([{ id: "constructor", name: "Ctor" }])
   })
 
   it("returns an empty list when every model is mapped", () => {
     const c = [model("glm-5.3-flash", "GLM-5.3-Flash", 0.08)]
-    expect(unmappedModels(c, DEFAULT_CONFIG)).toEqual([])
+    expect(unmappedModels(c, CONFIG)).toEqual([])
   })
 
   it("drops excluded models even when they have no mapping", () => {
-    // hy3 and space-bunny are in DEFAULT_CONFIG.excluded_models.
+    // hy3 and space-bunny are in CONFIG.excluded_models.
     const c = [model("hy3", "Hy3", 0), model("space-bunny", "Space-Bunny", 0.08), model("brand-new", "Brand New", 0)]
-    expect(unmappedModels(c, DEFAULT_CONFIG)).toEqual([{ id: "brand-new", name: "Brand New" }])
+    expect(unmappedModels(c, CONFIG)).toEqual([{ id: "brand-new", name: "Brand New" }])
   })
 })

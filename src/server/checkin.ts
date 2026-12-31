@@ -1,5 +1,6 @@
-import { apiHeaders } from "./headers"
+import { SITE_ENDPOINTS, siteOfAccount } from "../shared"
 import type { SiteAuth } from "./login"
+import { apiHeaders } from "./headers"
 
 /**
  * Check-in lives on the billing meter family, which uses a narrower header set
@@ -32,7 +33,7 @@ export interface CheckinCallOptions {
 
 /** Billing meter and activity endpoints share the site's single gateway host. */
 export function billingBase(auth: SiteAuth): string {
-  return auth.endpoint
+  return auth.endpoint ?? SITE_ENDPOINTS[siteOfAccount(auth.id)]
 }
 
 interface Envelope {

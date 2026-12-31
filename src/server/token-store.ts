@@ -1,9 +1,9 @@
 import { readFileSync } from "node:fs"
 import { dirname, join } from "node:path"
-import type { Site } from "../shared"
+import { SITE_ENDPOINTS, type Site } from "../shared"
 import { configPath, readQuotaFile, removeLegacyFile, updateQuotaSection } from "./config"
 import { refreshHeaders } from "./headers"
-import { SITE_ENDPOINTS, type SiteAuth } from "./login"
+import type { SiteAuth } from "./login"
 
 /**
  * Two-site cache. `accounts`/`activeId` reserve room for future multi-account.
@@ -81,16 +81,16 @@ const isSiteAuth = (v: unknown): v is SiteAuth => {
     typeof a.expiresAt === "number" &&
     typeof a.refreshExpiresAt === "number" &&
     typeof a.uid === "string" &&
-    typeof a.endpoint === "string" &&
+    (a.endpoint === undefined || typeof a.endpoint === "string") &&
     (a.enterpriseId === null || typeof a.enterpriseId === "string")
   )
 }
 const filterAuths = (v: unknown): SiteAuth[] =>
   Array.isArray(v) ? (v as unknown[]).filter(isSiteAuth) : []
 
-/** Route cached accounts through the current built-in endpoints without touching their tokens. */
+/** Resolve each cached account's endpoint, honouring an explicit user override. */
 function withSiteRouting(accounts: SiteAuth[], site: Site): SiteAuth[] {
-  const endpoint = SITE_ENDPOINTS[site]
+  const fallback = SITE_ENDPOINTS[site]
   // Build a fresh row instead of spreading: legacy cache rows carry removed
   // realmDomain/usageHost keys that must not survive into a future write.
   return accounts.map((a) => ({
@@ -101,7 +101,7 @@ function withSiteRouting(accounts: SiteAuth[], site: Site): SiteAuth[] {
     refreshExpiresAt: a.refreshExpiresAt,
     uid: a.uid,
     enterpriseId: a.enterpriseId,
-    endpoint,
+    endpoint: a.endpoint || fallback,
   }))
 }
 

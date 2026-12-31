@@ -1,8 +1,17 @@
-/** The two CodeBuddy sites. Pure type shared by server and GUI bundles. */
+/** The two WorkBuddy sites. Pure type shared by server and GUI bundles. */
 export type Site = "cn" | "intl"
 
 /** Fixed local proxy port. Provider baseURLs in opencode.jsonc are pinned to it. */
 export const PROXY_PORT = 7688
+
+/** Built-in upstream hosts; a cached account may override its own endpoint. */
+export const SITE_ENDPOINTS: Record<Site, string> = {
+  cn: "https://www.workbuddy.cn",
+  intl: "https://www.workbuddy.ai",
+}
+
+/** Resolve an account's site from its id prefix. */
+export const siteOfAccount = (id: string): Site => (id.startsWith("intl:") ? "intl" : "cn")
 
 /** A brief account identity sent to the GUI. Never carries a token. */
 export interface AccountBrief {

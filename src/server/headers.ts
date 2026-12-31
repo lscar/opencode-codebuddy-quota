@@ -1,4 +1,5 @@
 import { randomBytes } from "node:crypto"
+import { SITE_ENDPOINTS, siteOfAccount } from "../shared"
 import type { SiteAuth } from "./login"
 
 /** Official CLI release (`@tencent-ai/codebuddy-code`) we identify as. */
@@ -31,7 +32,7 @@ export function apiHeaders(
   const headers: Record<string, string> = {
     authorization: `Bearer ${auth.accessToken}`,
     "user-agent": USER_AGENT,
-    "x-domain": hostOf(auth.endpoint),
+    "x-domain": hostOf(auth.endpoint ?? SITE_ENDPOINTS[siteOfAccount(auth.id)]),
     "x-product": "SaaS",
     "x-request-id": opts.requestId ?? newRequestId(),
     "x-user-id": auth.uid,

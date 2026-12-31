@@ -45,7 +45,7 @@ export interface QuotaConfig {
    * Run the daily activities (check-in and the cat travel depart/claim flow)
    * once, five minutes after startup. On by default: the startup run is the
    * only way a desktop user ever completes them without opening the CodeBuddy
-   * client. `auto_checkin` in older config files is still read as a fallback.
+   * client.
    */
   auto_activities: boolean
   /**
@@ -63,59 +63,8 @@ export interface QuotaConfig {
  * plugin load time. A test asserts the two never drift apart.
  */
 export const DEFAULT_CONFIG: QuotaConfig = {
-  models: {
-    "deepseek-v4-pro": { provider: "deepseek", model: "deepseek-v4-pro" },
-    // CodeBuddy's revision of v4.1-flash is the vendor's plain v4-flash.
-    "deepseek-v4.1-flash": { provider: "deepseek", model: "deepseek-v4-flash" },
-    "glm-5.3-flash": { provider: "zhipuai", model: "glm-5.3-flash" },
-    "glm-5.3-flashx": { provider: "zhipuai", model: "glm-5.3-flashx" },
-    "minimax-m3.1-flash": { provider: "minimax-cn", model: "MiniMax-M3.1-Flash" },
-    "step-5-preview": { provider: "stepfun", model: "step-5-preview" },
-    // CodeBuddy replaced its preview with the final Step-5 id on the cli allowlist.
-    "step-5": { provider: "stepfun", model: "step-5" },
-    "mimo-v2.6-pro": { provider: "xiaomi", model: "mimo-v2.6-pro" },
-    hy4std: { provider: "tencent-tokenhub", model: "hy4" },
-    // `Hy4 flash` ships twice: a free id and a paid one. Both map to models.dev's
-    // hy4-flash; the free one is zero-priced by credits.
-    "hy4flash-free": { provider: "tencent-tokenhub", model: "hy4-flash" },
-    hy4flash: { provider: "tencent-tokenhub", model: "hy4-flash" },
-    hy4free: { provider: "tencent-tokenhub", model: "hy4" },
-    hy3: { provider: "tencent-tokenhub", model: "hy3" },
-    "hy3-x": { provider: "tencent-tokenhub", model: "hy3" },
-    // Same model as minimax-m3.1-flash; CodeBuddy just bills it under its own id.
-    "space-bunny": { provider: "minimax-cn", model: "MiniMax-M3.1-Flash" },
-    // International-site cli-whitelist (ids from /v3/config agents[cli]).
-    // The four virtual routing aliases (default/fast/balanced/primary-model)
-    // have no models.dev entity. Not mapped: they are shown with a `*` unless
-    // excluded by the user. The current catalog uses auto/max-model instead.
-    "hy4-preview": { provider: "tencent-tokenhub", model: "hy4-preview" },
-    // SG variant shares the same underlying model; models.dev has no separate id.
-    "deepseek-v4.1-flash-sg": { provider: "deepseek", model: "deepseek-v4-flash" },
-    // models.dev carries all GPT ids under openai; use the official vendor.
-    "gpt-6-astra": { provider: "openai", model: "gpt-6-astra" },
-    "gpt-6.1-sol": { provider: "openai", model: "gpt-6.1-sol" },
-    "gpt-6-sol": { provider: "openai", model: "gpt-6-sol" },
-    "gpt-6-luna": { provider: "openai", model: "gpt-6-luna" },
-    "gpt-5.6-sol": { provider: "openai", model: "gpt-5.6-sol" },
-    "gpt-5.6-terra": { provider: "openai", model: "gpt-5.6-terra" },
-    "gpt-5.5": { provider: "openai", model: "gpt-5.5" },
-    "gpt-5.4": { provider: "openai", model: "gpt-5.4" },
-    "gpt-5.6-luna": { provider: "openai", model: "gpt-5.6-luna" },
-    // Official vendor mappings: reseller entries carry distorted prices.
-    "grok-4.7": { provider: "xai", model: "grok-4.7" },
-    "gemini-3.8-flash": { provider: "google", model: "gemini-3.8-flash" },
-    "glm-5.3": { provider: "zhipuai", model: "glm-5.3" },
-    "glm-5.4": { provider: "zhipuai", model: "glm-5.4" },
-    "glm-5.2": { provider: "zhipuai", model: "glm-5.2" },
-    // moonshotai is the official vendor; wafer.ai resells kimi at skewed prices.
-    "kimi-k3.1-pro": { provider: "moonshotai", model: "kimi-k3.1-pro" },
-    "kimi-k3": { provider: "moonshotai", model: "kimi-k3" },
-    "kimi-k3.1-pro-highspeed": { provider: "moonshotai", model: "kimi-k3.1-pro-highspeed" },
-  },
-  // auto/max-model are virtual routing tiers with no models.dev entity; exclude
-  // them explicitly rather than relying on the unmapped path, which now offers
-  // every model with a `*` marker.
-  excluded_models: ["space-bunny", "hy3", "hy3-x", "auto", "max-model"],
+  models: {},
+  excluded_models: [],
   package_version: DEFAULT_PACKAGE_VERSION,
   overwrite_config: false,
   refresh_minutes: 10,
@@ -239,12 +188,7 @@ export function ensureConfigFile(deps: EnsureConfigDeps = {}): EnsureConfigResul
     } catch {
       return { path, created: false, upgraded: false }
     }
-    if (!isRecord(parsed) || parsed.overwrite_config !== true) {
-      return { path, created: false, upgraded: false }
-    }
-    // A missing or malformed pin counts as behind: the user asked to follow the
-    // shipped defaults, so there is nothing to preserve.
-    if (!isOlderVersion(parsed.plugin_version, currentVersion)) {
+    if (!isRecord(parsed) || !isKnownConfig(parsed) || !isOlderVersion(parsed.plugin_version, currentVersion)) {
       return { path, created: false, upgraded: false }
     }
     const backup = deps.backup ?? ((p: string, old: string) => writeFileSync(`${p}.bak`, old, "utf8"))
@@ -253,10 +197,15 @@ export function ensureConfigFile(deps: EnsureConfigDeps = {}): EnsureConfigResul
     } catch {
       // The rewrite is what was asked for; a failed backup must not block it.
     }
-    // The settings rewrite must not drop plugin state: credentials, check-in
-    // history and rate-limit notices live in the same file now.
     const state = stateSections(parsed)
-    write(path, render(true, state))
+    if (parsed.overwrite_config === true) {
+      // Explicit opt-in: reset shipped defaults while preserving state sections.
+      write(path, render(true, state))
+    } else {
+      // Incremental normalization: remove retired keys, fill missing defaults,
+      // and bump the schema pin without touching any user value.
+      write(path, normalizeConfig(parsed, currentVersion))
+    }
     return { path, created: false, upgraded: true }
   }
 
@@ -264,6 +213,59 @@ export function ensureConfigFile(deps: EnsureConfigDeps = {}): EnsureConfigResul
   mkdir(dirname(path))
   write(path, render(false))
   return { path, created: true, upgraded: false }
+}
+
+/**
+ * True when the file looks like ours: at least one shipped setting or state
+ * section. An empty `{}` from another tool (or a half-written file) must never
+ * be mistaken for an outdated config and rewritten over the user's file.
+ */
+function isKnownConfig(parsed: Record<string, unknown>): boolean {
+  const known = new Set<string>([
+    ...Object.keys(DEFAULT_CONFIG),
+    "plugin_version",
+    ...QUOTA_STATE_SECTIONS,
+  ])
+  return Object.keys(parsed).some((key) => known.has(key))
+}
+
+/** Keys retired from the config file; removed on schema normalization. */
+const RETIRED_CONFIG_KEYS = ["auto_checkin", "embedding_model", "local_embedding_model"] as const
+
+/** Legacy account keys dropped when normalizing the auth section. */
+const RETIRED_ACCOUNT_KEYS = ["realmDomain", "usageHost"] as const
+
+/**
+ * Bring an outdated config up to the current schema without resetting any user
+ * setting. Default keys missing from an old file are filled in, retired keys are
+ * removed, and state sections keep their values (minus retired account keys).
+ */
+function normalizeConfig(parsed: Record<string, unknown>, currentVersion: string): string {
+  const normalized: Record<string, unknown> = {
+    ...DEFAULT_CONFIG,
+    ...parsed,
+    plugin_version: currentVersion,
+  }
+  for (const key of RETIRED_CONFIG_KEYS) delete normalized[key]
+  const auth = normalized.auth
+  if (isRecord(auth) && isRecord(auth.accounts)) {
+    const accounts: Record<string, unknown> = {}
+    for (const site of Object.keys(auth.accounts)) {
+      const list = auth.accounts[site]
+      if (!Array.isArray(list)) {
+        accounts[site] = list
+        continue
+      }
+      accounts[site] = list.map((row) => {
+        if (!isRecord(row)) return row
+        const clean = { ...row }
+        for (const key of RETIRED_ACCOUNT_KEYS) delete clean[key]
+        return clean
+      })
+    }
+    normalized.auth = { ...auth, accounts }
+  }
+  return serializeConfig(normalized as ConfigFile)
 }
 
 /**
@@ -494,11 +496,8 @@ export function loadConfig(deps: LoadConfigDeps = {}): QuotaConfig {
   // written verbatim into the provider's `package` spec.
   const packageVersion = isVersion(parsed.package_version) ? parsed.package_version : undefined
   const overwrite = typeof parsed.overwrite_config === "boolean" ? parsed.overwrite_config : undefined
-  // Prefer the current field; a config written before the rename only has the
-  // legacy `auto_checkin`, which must keep working without a migration step.
   const autoActivities =
     typeof parsed.auto_activities === "boolean" ? parsed.auto_activities
-    : typeof parsed.auto_checkin === "boolean" ? parsed.auto_checkin
     : DEFAULT_CONFIG.auto_activities
 
   // Each limit falls back independently; output is then checked against the

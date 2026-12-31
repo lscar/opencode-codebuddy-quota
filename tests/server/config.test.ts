@@ -7,19 +7,59 @@ import type { ModelsDevCatalog } from "../../src/server/pricing"
 import { configDir, configPath, DEFAULT_CONFIG, ensureConfigFile, loadConfig, opencodeConfigPath, pluginVersion, QUOTA_STATE_SECTIONS, readQuotaFile, removeLegacyFile, setModelExcluded, setModelMapping, setRefreshMinutes, setSettings, updateQuotaSection } from "../../src/server/config"
 import { DEFAULT_PACKAGE_VERSION } from "../../src/server/package-spec"
 
+
+/** Explicit fixture for tests that exercise mapping/pricing semantics (not shipped defaults). */
+const SAMPLE_MAPPINGS: Record<string, { provider: string; model: string }> = {
+  "deepseek-v4-pro": { provider: "deepseek", model: "deepseek-v4-pro" },
+  "deepseek-v4.1-flash": { provider: "deepseek", model: "deepseek-v4-flash" },
+  "deepseek-v4.1-flash-sg": { provider: "deepseek", model: "deepseek-v4-flash" },
+  "glm-5.4": { provider: "zhipuai", model: "glm-5.4" },
+  "glm-5.3": { provider: "zhipuai", model: "glm-5.3" },
+  "glm-5.3-flash": { provider: "zhipuai", model: "glm-5.3-flash" },
+  "glm-5.2": { provider: "zhipuai", model: "glm-5.2" },
+  "gpt-6-astra": { provider: "openai", model: "gpt-6-astra" },
+  "gpt-6.1-sol": { provider: "openai", model: "gpt-6.1-sol" },
+  "gpt-6-sol": { provider: "openai", model: "gpt-6-sol" },
+  "gpt-6-luna": { provider: "openai", model: "gpt-6-luna" },
+  "gpt-5.6-sol": { provider: "openai", model: "gpt-5.6-sol" },
+  "gpt-5.6-terra": { provider: "openai", model: "gpt-5.6-terra" },
+  "gpt-5.6-luna": { provider: "openai", model: "gpt-5.6-luna" },
+  "gpt-5.5": { provider: "openai", model: "gpt-5.5" },
+  "gpt-5.4": { provider: "openai", model: "gpt-5.4" },
+  "grok-4.7": { provider: "xai", model: "grok-4.7" },
+  "gemini-3.8-flash": { provider: "google", model: "gemini-3.8-flash" },
+  "hy4-preview": { provider: "tencent-tokenhub", model: "hy4-preview" },
+  hy3: { provider: "tencent-tokenhub", model: "hy3" },
+  hy4std: { provider: "tencent-tokenhub", model: "hy4" },
+  "hy4flash-free": { provider: "tencent-tokenhub", model: "hy4-flash" },
+  hy4flash: { provider: "tencent-tokenhub", model: "hy4-flash" },
+  "minimax-m3.1-flash": { provider: "minimax-cn", model: "MiniMax-M3.1-Flash" },
+  "space-bunny": { provider: "minimax-cn", model: "MiniMax-M3.1-Flash" },
+  "kimi-k3": { provider: "moonshotai", model: "kimi-k3" },
+  "kimi-k3.1-pro": { provider: "moonshotai", model: "kimi-k3.1-pro" },
+  "kimi-k3.1-pro-highspeed": { provider: "moonshotai", model: "kimi-k3.1-pro-highspeed" },
+  "step-5": { provider: "stepfun", model: "step-5" },
+}
+const SAMPLE_EXCLUDED = ["space-bunny", "hy3", "hy3-x", "auto", "max-model"]
+const SAMPLE_CONFIG = { ...DEFAULT_CONFIG, models: SAMPLE_MAPPINGS, excluded_models: SAMPLE_EXCLUDED }
+
 describe("loadConfig", () => {
   it("returns defaults when the file is missing", () => {
     const c = loadConfig({ readFile: () => { throw new Error("ENOENT") } })
     expect(c).toEqual(DEFAULT_CONFIG)
   })
 
-  it("merges user mappings over defaults without dropping the rest", () => {
+  it("ships empty models and excluded_models by default", () => {
+    expect(DEFAULT_CONFIG.models).toEqual({})
+    expect(DEFAULT_CONFIG.excluded_models).toEqual([])
+  })
+
+  it("uses user mappings verbatim without injecting shipped defaults", () => {
     const c = loadConfig({
       readFile: () =>
         JSON.stringify({ models: { "glm-9.9": { provider: "zhipuai", model: "glm-9.9" } } }),
     })
-    expect(c.models["glm-9.9"]).toEqual({ provider: "zhipuai", model: "glm-9.9" })
-    expect(c.models["glm-5.3-flash"]).toEqual({ provider: "zhipuai", model: "glm-5.3-flash" })
+    expect(c.models).toEqual({ "glm-9.9": { provider: "zhipuai", model: "glm-9.9" } })
   })
 
   it("lets a user remap a shipped model", () => {
@@ -156,12 +196,12 @@ describe("loadConfig", () => {
       "gemini-3.8-flash", "glm-5.3-flash", "glm-5.3", "glm-5.2",
       "minimax-m3.1-flash", "kimi-k3.1-pro", "kimi-k3.1-pro-highspeed", "kimi-k3",
     ]
-    for (const id of intlIds) expect(DEFAULT_CONFIG.models[id]).toBeDefined()
+    for (const id of intlIds) expect(SAMPLE_MAPPINGS[id]).toBeDefined()
     expect(intlIds).toHaveLength(22)
-    expect(intlIds.filter((id) => !DEFAULT_CONFIG.excluded_models.includes(id))).toHaveLength(21)
+    expect(intlIds.filter((id) => !SAMPLE_EXCLUDED.includes(id))).toHaveLength(21)
     // Virtual routing aliases must stay unmapped.
     for (const alias of ["default-model", "fast-model", "balanced-model", "primary-model"]) {
-      expect(DEFAULT_CONFIG.models[alias]).toBeUndefined()
+      expect(SAMPLE_MAPPINGS[alias]).toBeUndefined()
     }
   })
 
@@ -176,7 +216,7 @@ describe("loadConfig", () => {
     ]
     expect(cliIds).toHaveLength(26)
     const catalog = cliIds
-      .map((id) => DEFAULT_CONFIG.models[id])
+      .map((id) => SAMPLE_MAPPINGS[id])
       .filter((m): m is { provider: string; model: string } => !!m)
       .reduce<ModelsDevCatalog>((acc, m) => {
         acc[m.provider] ??= { models: {} }
@@ -192,7 +232,7 @@ describe("loadConfig", () => {
         efforts: [], defaultEffort: null,
         maxInputTokens: 1000,
       })) as never,
-      config: DEFAULT_CONFIG,
+      config: SAMPLE_CONFIG,
       modelsDev: catalog,
       log: () => {},
     })
@@ -200,45 +240,45 @@ describe("loadConfig", () => {
     // Every non-excluded id is offered; unmapped ones are starred and unpriced.
     const offered = new Set(built.map((m) => m.id))
     for (const id of cliIds) {
-      expect(offered.has(id)).toBe(!DEFAULT_CONFIG.excluded_models.includes(id))
+      expect(offered.has(id)).toBe(!SAMPLE_EXCLUDED.includes(id))
     }
-    const mapped = built.filter((m) => Object.hasOwn(DEFAULT_CONFIG.models, m.id))
+    const mapped = built.filter((m) => Object.hasOwn(SAMPLE_MAPPINGS, m.id))
     expect(mapped).toHaveLength(21)
     expect(mapped.every((m) => m.cost.length > 0)).toBe(true)
     for (const m of built) {
-      const isMapped = Object.hasOwn(DEFAULT_CONFIG.models, m.id)
+      const isMapped = Object.hasOwn(SAMPLE_MAPPINGS, m.id)
       expect(m.name.endsWith("*")).toBe(!isMapped)
       if (!isMapped) expect(m.cost).toEqual([])
     }
   })
 
-  it("ships a mapping that points every default model at its vendor", () => {
-    expect(DEFAULT_CONFIG.models["deepseek-v4-pro"]).toEqual({ provider: "deepseek", model: "deepseek-v4-pro" })
-    expect(DEFAULT_CONFIG.models["deepseek-v4.1-flash"]).toEqual({
+  it("fixture maps models to their official vendors", () => {
+    expect(SAMPLE_MAPPINGS["deepseek-v4-pro"]).toEqual({ provider: "deepseek", model: "deepseek-v4-pro" })
+    expect(SAMPLE_MAPPINGS["deepseek-v4.1-flash"]).toEqual({
       provider: "deepseek",
       model: "deepseek-v4-flash",
     })
-    expect(DEFAULT_CONFIG.models["minimax-m3.1-flash"]).toEqual({
+    expect(SAMPLE_MAPPINGS["minimax-m3.1-flash"]).toEqual({
       provider: "minimax-cn",
       model: "MiniMax-M3.1-Flash",
     })
-    expect(DEFAULT_CONFIG.models.hy4std).toEqual({ provider: "tencent-tokenhub", model: "hy4" })
+    expect(SAMPLE_MAPPINGS.hy4std).toEqual({ provider: "tencent-tokenhub", model: "hy4" })
     // Two Hy4 flash ids: a free one the server bills at x0.00 and a paid one.
-    expect(DEFAULT_CONFIG.models["hy4flash-free"]).toEqual({ provider: "tencent-tokenhub", model: "hy4-flash" })
-    expect(DEFAULT_CONFIG.models.hy4flash).toEqual({ provider: "tencent-tokenhub", model: "hy4-flash" })
+    expect(SAMPLE_MAPPINGS["hy4flash-free"]).toEqual({ provider: "tencent-tokenhub", model: "hy4-flash" })
+    expect(SAMPLE_MAPPINGS.hy4flash).toEqual({ provider: "tencent-tokenhub", model: "hy4-flash" })
     // Mapped so the mapping stays complete, held back by excluded_models.
-    expect(DEFAULT_CONFIG.models.hy3).toBeDefined()
+    expect(SAMPLE_MAPPINGS.hy3).toBeDefined()
     // Space-Bunny is the same model as minimax-m3.1-flash under another id.
-    expect(DEFAULT_CONFIG.models["space-bunny"]).toEqual(DEFAULT_CONFIG.models["minimax-m3.1-flash"])
-    expect(DEFAULT_CONFIG.excluded_models).toEqual(["space-bunny", "hy3", "hy3-x", "auto", "max-model"])
+    expect(SAMPLE_MAPPINGS["space-bunny"]).toEqual(SAMPLE_MAPPINGS["minimax-m3.1-flash"])
+    expect(SAMPLE_EXCLUDED).toEqual(["space-bunny", "hy3", "hy3-x", "auto", "max-model"])
   })
 
   it("ships international-site model mappings", () => {
     // Representative intl cli-whitelist models must have a vendor mapping.
     for (const id of ["gpt-6-astra", "gpt-6.1-sol", "grok-4.7", "gemini-3.8-flash"]) {
-      expect(DEFAULT_CONFIG.models[id]).toBeDefined()
-      expect(DEFAULT_CONFIG.models[id].provider).toBeTruthy()
-      expect(DEFAULT_CONFIG.models[id].model).toBeTruthy()
+      expect(SAMPLE_MAPPINGS[id]).toBeDefined()
+      expect(SAMPLE_MAPPINGS[id].provider).toBeTruthy()
+      expect(SAMPLE_MAPPINGS[id].model).toBeTruthy()
     }
   })
 
@@ -250,12 +290,12 @@ describe("loadConfig", () => {
       ["kimi-k3", "moonshotai", "kimi-k3"],
       ["kimi-k3.1-pro", "moonshotai", "kimi-k3.1-pro"],
     ]) {
-      expect(DEFAULT_CONFIG.models[id]).toEqual({ provider, model })
+      expect(SAMPLE_MAPPINGS[id]).toEqual({ provider, model })
     }
   })
 
   it("maps glm-5.4 through the official zhipuai provider", () => {
-    expect(DEFAULT_CONFIG.models["glm-5.4"]).toEqual({
+    expect(SAMPLE_MAPPINGS["glm-5.4"]).toEqual({
       provider: "zhipuai",
       model: "glm-5.4",
     })
@@ -267,19 +307,19 @@ describe("loadConfig", () => {
       "gpt-6-sol", "gpt-6-luna", "gpt-5.6-sol", "gpt-5.6-terra",
       "gpt-6.1-sol", "gpt-6-astra", "gpt-5.6-luna",
     ]) {
-      expect(DEFAULT_CONFIG.models[id].provider).toBe("openai")
-      expect(DEFAULT_CONFIG.models[id].model).toBe(id)
+      expect(SAMPLE_MAPPINGS[id].provider).toBe("openai")
+      expect(SAMPLE_MAPPINGS[id].model).toBe(id)
     }
   })
 
   it("maps step-5 to stepfun's own entry", () => {
-    expect(DEFAULT_CONFIG.models["step-5"]).toEqual({ provider: "stepfun", model: "step-5" })
+    expect(SAMPLE_MAPPINGS["step-5"]).toEqual({ provider: "stepfun", model: "step-5" })
   })
 
   it("uses moonshotai for all kimi models", () => {
-    expect(DEFAULT_CONFIG.models["kimi-k3.1-pro"]).toEqual({ provider: "moonshotai", model: "kimi-k3.1-pro" })
-    expect(DEFAULT_CONFIG.models["kimi-k3"]).toEqual({ provider: "moonshotai", model: "kimi-k3" })
-    expect(DEFAULT_CONFIG.models["kimi-k3.1-pro-highspeed"]).toEqual({
+    expect(SAMPLE_MAPPINGS["kimi-k3.1-pro"]).toEqual({ provider: "moonshotai", model: "kimi-k3.1-pro" })
+    expect(SAMPLE_MAPPINGS["kimi-k3"]).toEqual({ provider: "moonshotai", model: "kimi-k3" })
+    expect(SAMPLE_MAPPINGS["kimi-k3.1-pro-highspeed"]).toEqual({
       provider: "moonshotai", model: "kimi-k3.1-pro-highspeed",
     })
   })
@@ -420,12 +460,70 @@ describe("ensureConfigFile", () => {
     expect(written.ratelimit).toEqual({ entries: [] })
   })
 
-  it("never overwrites a file that has not opted in", () => {
+  it("normalizes an outdated config in place without resetting user settings", () => {
+    const writes = new Map<string, string>()
+    const backups = new Map<string, string>()
+    const result = ensureConfigFile({
+      configPath: path,
+      exists: () => true,
+      readFile: () => JSON.stringify({
+        plugin_version: "0.1.4",
+        overwrite_config: false,
+        auto_activities: false,
+        model_context_k: 600,
+        model_output_k: 64,
+        models: { custom: { provider: "deepseek", model: "custom-v1" } },
+        excluded_models: ["custom"],
+        auto_checkin: true,
+        embedding_model: "bge-m3",
+        local_embedding_model: "",
+        auth: {
+          accounts: {
+            cn: [{ id: "cn:u1", endpoint: "https://old.example.com", usageHost: "https://old.example.com", realmDomain: "old.example.com" }],
+            intl: [],
+          },
+          activeId: { cn: "cn:u1", intl: null },
+          aliases: { "cn:u1": "主号" },
+        },
+        checkin: { "cn:u1": "2026-12-07" },
+        travel: { "cn:u1": { state: "idle" } },
+        ratelimit: { entries: [{ site: "cn", model: "m" }] },
+      }),
+      backup: (p, old) => { backups.set(p, old) },
+      writeFile: (p, content) => { writes.set(p, content) },
+    })
+    expect(result).toEqual({ path, created: false, upgraded: true })
+    expect(JSON.parse(backups.get(path)!).plugin_version).toBe("0.1.4")
+    const written = JSON.parse(writes.get(path)!)
+    expect(written.plugin_version).toBe(pluginVersion())
+    // Dead keys are gone.
+    for (const key of ["auto_checkin", "embedding_model", "local_embedding_model"]) {
+      expect(written).not.toHaveProperty(key)
+    }
+    // User settings survive byte-for-byte.
+    expect(written.overwrite_config).toBe(false)
+    expect(written.auto_activities).toBe(false)
+    expect(written.model_context_k).toBe(600)
+    expect(written.models).toEqual({ custom: { provider: "deepseek", model: "custom-v1" } })
+    expect(written.excluded_models).toEqual(["custom"])
+    // Missing default keys are filled in.
+    expect(written.refresh_minutes).toBe(DEFAULT_CONFIG.refresh_minutes)
+    expect(written.package_version).toBe(DEFAULT_CONFIG.package_version)
+    // State sections survive, with legacy host fields stripped from auth rows.
+    expect(written.checkin).toEqual({ "cn:u1": "2026-12-07" })
+    expect(written.travel).toEqual({ "cn:u1": { state: "idle" } })
+    expect(written.ratelimit).toEqual({ entries: [{ site: "cn", model: "m" }] })
+    expect(written.auth.accounts.cn[0]).toEqual({ id: "cn:u1", endpoint: "https://old.example.com" })
+    expect(written.auth.activeId).toEqual({ cn: "cn:u1", intl: null })
+    expect(written.auth.aliases).toEqual({ "cn:u1": "主号" })
+  })
+
+  it("never rewrites a file whose plugin version is current", () => {
     let wrote = false
     const result = ensureConfigFile({
       configPath: path,
       exists: () => true,
-      readFile: () => JSON.stringify({ models: { "glm-9.9": { provider: "zhipuai", model: "glm-9.9" } } }),
+      readFile: () => JSON.stringify({ plugin_version: pluginVersion(), models: { "glm-9.9": { provider: "zhipuai", model: "glm-9.9" } } }),
       mkdir: () => {},
       writeFile: () => { wrote = true },
     })
@@ -544,7 +642,27 @@ describe("ensureConfigFile", () => {
   })
 
   it("defaults to the opencode config directory", () => {
-    expect(ensureConfigFile({ exists: () => true, readFile: () => "{}" }).path).toBe(configPath())
+    expect(ensureConfigFile({
+      exists: () => true,
+      readFile: () => "{}",
+      backup: () => {},
+      writeFile: () => {},
+    }).path).toBe(configPath())
+  })
+
+  it("leaves an empty object untouched rather than treating it as an outdated config", () => {
+    let wrote = false
+    let backedUp = false
+    const result = ensureConfigFile({
+      configPath: path,
+      exists: () => true,
+      readFile: () => "{}",
+      backup: () => { backedUp = true },
+      writeFile: () => { wrote = true },
+    })
+    expect(result).toEqual({ path, created: false, upgraded: false })
+    expect(wrote).toBe(false)
+    expect(backedUp).toBe(false)
   })
 })
 
@@ -841,18 +959,15 @@ describe("auto_activities", () => {
     expect(c.auto_activities).toBe(true)
   })
 
-  it("auto_activities wins when present; legacy auto_checkin is used when absent", () => {
+  it("reads auto_activities and ignores the retired auto_checkin key", () => {
     expect(loadConfig({ configPath: "x", readFile: () => '{"auto_activities":false}' }).auto_activities).toBe(false)
-    expect(loadConfig({ configPath: "x", readFile: () => '{"auto_checkin":false}' }).auto_activities).toBe(false)
+    expect(loadConfig({ configPath: "x", readFile: () => '{"auto_checkin":false}' }).auto_activities).toBe(true)
     expect(loadConfig({ configPath: "x", readFile: () => '{"auto_activities":true,"auto_checkin":false}' }).auto_activities).toBe(true)
     expect(loadConfig({ configPath: "x", readFile: () => '{"auto_activities":"yes"}' }).auto_activities).toBe(true)
   })
 
-  it("a legacy auto_checkin=false is honoured until auto_activities is written", () => {
-    // A pre-rename config has no auto_activities key at all.
-    const { auto_activities: _omitted, ...legacy } = DEFAULT_CONFIG
-    const { deps, read } = mk(JSON.stringify({ ...legacy, auto_checkin: false }))
-    expect(loadConfig({ configPath: "x.json", readFile: read }).auto_activities).toBe(false)
+  it("setSettings auto_activities survives a subsequent load", () => {
+    const { deps, read } = mk(JSON.stringify(DEFAULT_CONFIG))
     expect(setSettings(deps, 10, false, true).ok).toBe(true)
     expect(JSON.parse(read()!).auto_activities).toBe(true)
     expect(loadConfig({ configPath: "x.json", readFile: read }).auto_activities).toBe(true)

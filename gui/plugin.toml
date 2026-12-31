@@ -1,6 +1,6 @@
 id = "codebuddy-quota"
 name = "WorkBuddy Quota"
-version = "0.2.4"
+version = "0.2.5"
 contract = "1.22"
 description = "WorkBuddy quota battery in the session header"
 capabilities = ["server-write"]

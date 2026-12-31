@@ -433,7 +433,7 @@ describe("settings RPC handlers", () => {
     const handlers = makeRpcHandlers({
       ...baseDeps(),
       getCatalog: () => catalog,
-      loadConfig: () => DEFAULT_CONFIG,
+      loadConfig: () => ({ ...DEFAULT_CONFIG, models: { "glm-5.3-flash": { provider: "zhipuai", model: "glm-5.3-flash" } } }),
     })
     const out = (await (handlers as unknown as { listUnmapped(i: unknown): Promise<unknown> }).listUnmapped(
       { site: "intl" },
